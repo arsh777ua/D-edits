@@ -29,7 +29,7 @@ export function RemoveSilenceModal({
   onApply,
 }: RemoveSilenceModalProps) {
   const [options, setOptions] = useState<SilenceRemovalOptions>({
-    thresholdDb: -35,
+    thresholdDb: -40,
     minSilenceSec: 0.5,
     paddingSec: 0.3,
     rippleCloseGaps: true,

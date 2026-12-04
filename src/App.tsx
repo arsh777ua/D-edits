@@ -1,7 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { AiChatPanel } from './components/AiChatPanel';
+import { AiSettingsModal } from './components/AiSettingsModal';
 import { ExportModal } from './components/ExportModal';
 import { HomeScreen } from './components/HomeScreen';
+import { LayoutSplitter } from './components/LayoutSplitter';
 import { LeftSidebar } from './components/LeftSidebar';
+import { McpModal } from './components/McpModal';
 import { PreviewPlayer } from './components/PreviewPlayer';
 import { ProjectConfigModal } from './components/ProjectConfigModal';
 import { PropertiesPanel } from './components/PropertiesPanel';
@@ -9,7 +13,7 @@ import { RemoveSilenceModal } from './components/RemoveSilenceModal';
 import { ShortcutsModal } from './components/ShortcutsModal';
 import { ShortcutToast } from './components/ShortcutToast';
 import { Timeline } from './components/Timeline';
-import { TopBar } from './components/TopBar';
+import { TopBar, type LayoutPreset } from './components/TopBar';
 import { useEditorState } from './hooks/useEditorState';
 import { useMcpBridge } from './hooks/useMcpBridge';
 import { useShortcuts } from './hooks/useShortcuts';
@@ -25,6 +29,10 @@ import type {
   TimelineClip,
   VideoClip,
 } from './types/editor';
+import type { AiProviderConfig, LlmProviderId } from './types/ai';
+import { loadAiSettings, saveAiSettings } from './utils/aiProviders';
+import { fetchCustomAssetAsFile } from './utils/customAssets';
+import { exportProjectToMp4 } from './utils/exporter';
 import {
   createPresetFromClip,
   loadCustomGraphicPresets,
@@ -42,6 +50,28 @@ import {
 } from './utils/projectStorage';
 import { eventToShortcutString, type ShortcutActionId } from './utils/shortcuts';
 import { clamp, uid } from './utils/time';
+
+interface LayoutSizes {
+  leftW: number;
+  rightW: number;
+  aiW: number;
+  timelineH: number;
+  portraitRightW: number;
+  portraitPropsH: number;
+  splitRightW: number;
+  splitMediaH: number;
+}
+
+const DEFAULT_LAYOUT_SIZES: LayoutSizes = {
+  leftW: 320,
+  rightW: 288,
+  aiW: 360,
+  timelineH: 272,
+  portraitRightW: 440,
+  portraitPropsH: 260,
+  splitRightW: 360,
+  splitMediaH: 340,
+};
 
 export function App() {
   const editor = useEditorState();
@@ -95,14 +125,92 @@ export function App() {
       return next;
     });
   }, []);
-  const [timelineHeight, setTimelineHeight] = useState(272);
+  const [layoutPreset, setLayoutPreset] = useState<LayoutPreset>(() => {
+    try {
+      const saved = localStorage.getItem('dedits_layout_preset_v1');
+      if (
+        saved === 'standard' ||
+        saved === 'portrait' ||
+        saved === 'timeline-focus' ||
+        saved === 'split'
+      ) {
+        return saved;
+      }
+    } catch {
+      // ignore
+    }
+    return 'standard';
+  });
+  const [layoutSizes, setLayoutSizes] = useState<LayoutSizes>(() => {
+    try {
+      const raw = localStorage.getItem('dedits_layout_sizes_v1');
+      if (raw) {
+        return {
+          ...DEFAULT_LAYOUT_SIZES,
+          ...(JSON.parse(raw) as Partial<LayoutSizes>),
+        };
+      }
+    } catch {
+      // ignore
+    }
+    return DEFAULT_LAYOUT_SIZES;
+  });
+
+  // Prevent browser Ctrl+Scroll / Cmd+Scroll page zoom across the entire app
+  useEffect(() => {
+    const preventBrowserZoom = (e: WheelEvent) => {
+      if (e.ctrlKey || e.metaKey) {
+        e.preventDefault();
+      }
+    };
+    window.addEventListener('wheel', preventBrowserZoom, { passive: false });
+    return () => window.removeEventListener('wheel', preventBrowserZoom);
+  }, []);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('dedits_layout_preset_v1', layoutPreset);
+    } catch {
+      // ignore
+    }
+  }, [layoutPreset]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('dedits_layout_sizes_v1', JSON.stringify(layoutSizes));
+    } catch {
+      // ignore
+    }
+  }, [layoutSizes]);
+
+  const resetWindowLayout = useCallback(() => {
+    setLayoutSizes(DEFAULT_LAYOUT_SIZES);
+  }, []);
   const [exportOpen, setExportOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [newProjectModalOpen, setNewProjectModalOpen] = useState(false);
   const [projectSettingsOpen, setProjectSettingsOpen] = useState(false);
+  const [aiChatOpen, setAiChatOpen] = useState(false);
+  const [aiSettingsOpen, setAiSettingsOpen] = useState(false);
+  const [mcpOpen, setMcpOpen] = useState(false);
+  const [mcpRunning, setMcpRunning] = useState(false);
+  const [aiSettings, setAiSettings] = useState<{
+    activeProviderId: LlmProviderId;
+    profiles: Record<LlmProviderId, AiProviderConfig>;
+  }>(() => loadAiSettings());
   const [silenceClip, setSilenceClip] = useState<VideoClip | AudioClip | null>(
     null
   );
+  const [compoundRenderStatus, setCompoundRenderStatus] = useState<string | null>(
+    null
+  );
+  const [renderScope, setRenderScope] = useState<'timeline' | 'selected'>(
+    'timeline'
+  );
+  const [renderedTimelineCache, setRenderedTimelineCache] = useState<{
+    clips: TimelineClip[];
+    url: string;
+  } | null>(null);
 
   const [toast, setToast] = useState<{
     id: number;
@@ -110,6 +218,17 @@ export function App() {
     label: string;
   } | null>(null);
   const toastTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    void fetch('/api/mcp/status')
+      .then((r) => r.json())
+      .then((data) => {
+        if (typeof data?.mcpRunning === 'boolean') {
+          setMcpRunning(data.mcpRunning);
+        }
+      })
+      .catch(() => {});
+  }, []);
 
   const refreshProjects = useCallback(async () => {
     const all = await listProjects().catch(() => []);
@@ -335,11 +454,152 @@ export function App() {
     duplicateSelectedClips,
     selectAllClips,
     setSelectedClipId,
+    selectGaps,
     zoom,
     setZoom,
   } = editor;
 
   const projectSettings = activeProject?.settings ?? DEFAULT_PROJECT_SETTINGS;
+
+  const activeRenderedTimelineUrl =
+    renderedTimelineCache && renderedTimelineCache.clips === editor.clips
+      ? renderedTimelineCache.url
+      : null;
+
+  const handleRenderTimelineOrClip = useCallback(async (
+    scopeOverride?: 'timeline' | 'selected',
+    clipIdOverride?: string
+  ) => {
+    if (compoundRenderStatus || editor.clips.length === 0) return;
+
+    const effectiveScope = scopeOverride ?? renderScope;
+    const targetSelected =
+      effectiveScope === 'selected'
+        ? clipIdOverride
+          ? editor.clips.find((c) => c.id === clipIdOverride) ?? null
+          : editor.selectedClip
+        : null;
+
+    if (effectiveScope === 'selected' && !targetSelected) return;
+
+    editor.setIsPlaying(false);
+    try {
+      if (targetSelected) {
+        const isCompound =
+          targetSelected.trackType === 'video' && targetSelected.isCompound;
+        const clipsToRender =
+          isCompound && targetSelected.compoundClips?.length
+            ? targetSelected.compoundClips
+            : [{ ...targetSelected, startTime: 0 }];
+
+        setCompoundRenderStatus(`Rendering ${targetSelected.name} (0%)...`);
+        const blobUrl = await exportProjectToMp4(
+          clipsToRender,
+          editor.mediaAssets,
+          {
+            resolution: 'project',
+            fps: projectSettings.fps,
+            width: projectSettings.width,
+            height: projectSettings.height,
+            quality: 'high',
+            encoder: 'fast',
+          },
+          (p) => {
+            setCompoundRenderStatus(
+              `Rendering ${targetSelected.name} (${Math.round(p.progress)}%)...`
+            );
+          }
+        );
+
+        const res = await fetch(blobUrl);
+        const blob = await res.blob();
+        URL.revokeObjectURL(blobUrl);
+        const safeFileName = `${targetSelected.name.replace(/[^a-zA-Z0-9_-]+/g, '_')}.mp4`;
+        const file = new File([blob], safeFileName, { type: 'video/mp4' });
+        const created = await editor.addMediaFiles([file]);
+        if (created[0]) {
+          if (isCompound) {
+            editor.updateClip(
+              targetSelected.id,
+              {
+                mediaId: created[0].id,
+                renderedMediaId: created[0].id,
+                sourceDuration: created[0].duration,
+              },
+              true
+            );
+          } else {
+            // Wrap single clip as a pre-rendered compound clip so it stays uncompoundable
+            const originalSnapshot = { ...targetSelected, startTime: 0 };
+            const wrapped: VideoClip = {
+              id: targetSelected.id,
+              trackType: 'video',
+              trackIndex:
+                targetSelected.trackType === 'video'
+                  ? targetSelected.trackIndex ?? 0
+                  : 0,
+              mediaId: created[0].id,
+              mediaType: 'video',
+              name: targetSelected.name,
+              startTime: targetSelected.startTime,
+              duration: targetSelected.duration,
+              sourceStart: 0,
+              sourceDuration: created[0].duration,
+              scale: 1,
+              x: 0,
+              y: 0,
+              cropTop: 0,
+              cropRight: 0,
+              cropBottom: 0,
+              cropLeft: 0,
+              rotate: 0,
+              volume: 1,
+              speed: 1,
+              brightness: 1,
+              contrast: 1,
+              isCompound: true,
+              compoundClips: [originalSnapshot],
+              renderedMediaId: created[0].id,
+            };
+            editor.applyEdit((prev) =>
+              prev.map((c) => (c.id === targetSelected.id ? wrapped : c))
+            );
+          }
+        }
+        return;
+      }
+
+      // Default: Render Whole Timeline for smooth preview playback
+      const snapshotClips = editor.clips;
+      setCompoundRenderStatus('Rendering Timeline (0%)...');
+      const blobUrl = await exportProjectToMp4(
+        snapshotClips,
+        editor.mediaAssets,
+        {
+          resolution: 'project',
+          fps: projectSettings.fps,
+          width: projectSettings.width,
+          height: projectSettings.height,
+          quality: 'high',
+          encoder: 'fast',
+        },
+        (p) => {
+          setCompoundRenderStatus(
+            `Rendering Timeline (${Math.round(p.progress)}%)...`
+          );
+        }
+      );
+
+      setRenderedTimelineCache((prev) => {
+        if (prev?.url) URL.revokeObjectURL(prev.url);
+        return { clips: snapshotClips, url: blobUrl };
+      });
+    } catch (err) {
+      console.error('Render failed:', err);
+    } finally {
+      setCompoundRenderStatus(null);
+    }
+  }, [compoundRenderStatus, editor, projectSettings, renderScope]);
 
   useMcpBridge({
     editor,
@@ -355,6 +615,7 @@ export function App() {
     onSaveGraphicPreset: handleSaveGraphicPreset,
     onDeleteGraphicPreset: handleDeleteGraphicPreset,
     onSetExportOpen: setExportOpen,
+    onRenderTimeline: handleRenderTimelineOrClip,
   });
 
   // Playback rAF loop
@@ -453,6 +714,7 @@ export function App() {
           break;
         case 'deselect':
           setSelectedClipId(null);
+          selectGaps([]);
           break;
       }
 
@@ -482,6 +744,7 @@ export function App() {
       setZoom,
       zoom,
       setSelectedClipId,
+      selectGaps,
       showShortcutToast,
     ]
   );
@@ -548,6 +811,8 @@ export function App() {
           onDuplicateProject={(id) => void handleDuplicateFromHome(id)}
           onDeleteProject={(id) => void handleDeleteFromHome(id)}
           onOpenShortcuts={() => setShortcutsOpen(true)}
+          mcpRunning={mcpRunning}
+          onOpenMcp={() => setMcpOpen(true)}
         />
 
         <ProjectConfigModal
@@ -568,9 +833,171 @@ export function App() {
           onToggleEnabled={shortcutMgr.toggleShortcutEnabled}
           onResetDefaults={shortcutMgr.resetToDefaults}
         />
+
+        <McpModal
+          open={mcpOpen}
+          onClose={() => setMcpOpen(false)}
+          onStatusChange={(s) => setMcpRunning(s.mcpRunning)}
+        />
       </>
     );
   }
+
+  const sidebarEl = (
+    <LeftSidebar
+      activeTab={activeTab}
+      onTabChange={setActiveTab}
+      mediaAssets={editor.mediaAssets}
+      clips={editor.clips}
+      importStatus={editor.importStatus}
+      onImportFiles={editor.addMediaFiles}
+      onAddMediaToTimeline={(asset) => editor.addMediaToTimeline(asset)}
+      onRemoveMedia={editor.removeMediaAsset}
+      onAddTextClip={editor.addTextClip}
+      customPresets={customGraphicPresets}
+      onAddGraphic={(preset) => editor.addGraphicClip(preset)}
+      onDuplicatePreset={handleDuplicateGraphicPreset}
+      onDeletePreset={handleDeleteGraphicPreset}
+      onAddCaptionClips={editor.addCaptionClips}
+      onSeekTo={(t) => {
+        editor.setIsPlaying(false);
+        editor.setPlayhead(t);
+      }}
+      fillContainer
+    />
+  );
+
+  const previewEl = (
+    <PreviewPlayer
+      clips={editor.clips}
+      mediaAssets={editor.mediaAssets}
+      projectSettings={projectSettings}
+      playhead={editor.playhead}
+      projectDuration={editor.projectDuration}
+      isPlaying={editor.isPlaying}
+      renderedTimelineUrl={activeRenderedTimelineUrl}
+      selectedClipId={editor.selectedClipId}
+      onSelectClip={(id) => editor.setSelectedClipId(id)}
+      onTogglePlay={editor.togglePlay}
+      onStepFrame={(dir) => editor.stepFrame(dir, projectSettings.fps)}
+      onUpdateClip={editor.updateClip}
+      onPushHistory={editor.pushHistory}
+    />
+  );
+
+  const propertiesEl = (
+    <PropertiesPanel
+      selectedClip={editor.selectedClip}
+      clips={editor.clips}
+      mediaAssets={editor.mediaAssets}
+      onUpdateClip={editor.updateClip}
+      onApplyTextStyleToAll={editor.applyStyleToAllTextClips}
+      onSaveGraphicPreset={handleSaveGraphicPreset}
+      onRemoveSilence={(c) => {
+        editor.setIsPlaying(false);
+        setSilenceClip(c);
+      }}
+      onPushHistory={editor.pushHistory}
+      fillContainer
+    />
+  );
+
+  const timelineEl = (
+    <Timeline
+      height={layoutSizes.timelineH}
+      fillHeight
+      onResizeHeight={(h) =>
+        setLayoutSizes((s) => ({ ...s, timelineH: clamp(h, 160, 560) }))
+      }
+      clips={editor.clips}
+      tracks={editor.tracks}
+      onAddTrack={editor.addTrack}
+      onRemoveTrack={editor.removeTrack}
+      onRemoveEmptyTracks={editor.removeEmptyTracks}
+      mediaAssets={editor.mediaAssets}
+      selectedClipId={editor.selectedClipId}
+      selectedClipIds={editor.selectedClipIds}
+      onSelectClip={editor.setSelectedClipId}
+      onSelectClips={editor.setSelectedClipIds}
+      selectedGaps={editor.selectedGaps}
+      onSelectGap={editor.selectGap}
+      onSelectGaps={editor.selectGaps}
+      onDeleteGaps={editor.deleteGaps}
+      playhead={editor.playhead}
+      projectDuration={editor.projectDuration}
+      onSeek={(t) => {
+        editor.setIsPlaying(false);
+        editor.setPlayhead(t);
+      }}
+      zoom={editor.zoom}
+      onZoomChange={editor.setZoom}
+      onSplit={editor.splitAtPlayhead}
+      onDelete={editor.deleteSelectedClip}
+      onCreateCompound={editor.createCompoundClip}
+      onUncompound={() => editor.uncompoundClip()}
+      renderScope={renderScope}
+      onRenderScopeChange={setRenderScope}
+      onRender={() => void handleRenderTimelineOrClip()}
+      isTimelineRendered={Boolean(activeRenderedTimelineUrl)}
+      compoundRenderStatus={compoundRenderStatus}
+      canRemoveSilence={Boolean(
+        (editor.selectedClip &&
+          (editor.selectedClip.trackType === 'audio' ||
+            (editor.selectedClip.trackType === 'video' &&
+              editor.selectedClip.mediaType === 'video'))) ||
+          editor.clips.some(
+            (c) =>
+              c.trackType === 'audio' ||
+              (c.trackType === 'video' && c.mediaType === 'video')
+          )
+      )}
+      onRemoveSilence={() => {
+        const target =
+          editor.selectedClip &&
+          (editor.selectedClip.trackType === 'audio' ||
+            (editor.selectedClip.trackType === 'video' &&
+              editor.selectedClip.mediaType === 'video'))
+            ? editor.selectedClip
+            : editor.clips.find(
+                (c): c is VideoClip | AudioClip =>
+                  c.trackType === 'audio' ||
+                  (c.trackType === 'video' && c.mediaType === 'video')
+              ) ?? null;
+        if (target) {
+          editor.setIsPlaying(false);
+          setSilenceClip(target);
+        }
+      }}
+      onUpdateClip={editor.updateClip}
+      onPushHistory={editor.pushHistory}
+      onDropMedia={(asset, startTime, trackIndex) =>
+        editor.addMediaToTimeline(asset, startTime, trackIndex)
+      }
+      onDropCustomAsset={async (item, startTime, trackIndex) => {
+        const file = await fetchCustomAssetAsFile(item);
+        const created = await editor.addMediaFiles([file]);
+        if (created[0]) {
+          editor.addMediaToTimeline(created[0], startTime, trackIndex);
+        }
+      }}
+      onDropText={(preset, startTime, trackIndex) =>
+        editor.addTextClip(preset, trackIndex, startTime)
+      }
+      onDropGraphic={(preset, startTime, trackIndex) =>
+        editor.addGraphicClip(preset, trackIndex, startTime)
+      }
+    />
+  );
+
+  const aiEl = aiChatOpen ? (
+    <AiChatPanel
+      open={aiChatOpen}
+      config={aiSettings.profiles[aiSettings.activeProviderId]}
+      onClose={() => setAiChatOpen(false)}
+      onOpenSettings={() => setAiSettingsOpen(true)}
+      fillContainer
+    />
+  ) : null;
 
   return (
     <div className="h-screen w-screen flex flex-col bg-[#0e0f12] text-[#e8eaed] overflow-hidden">
@@ -598,122 +1025,265 @@ export function App() {
           setExportOpen(true);
         }}
         hasClips={editor.clips.length > 0}
+        aiChatOpen={aiChatOpen}
+        onToggleAiChat={() => setAiChatOpen((v) => !v)}
+        mcpRunning={mcpRunning}
+        onOpenMcp={() => setMcpOpen(true)}
+        layoutPreset={layoutPreset}
+        onLayoutPresetChange={setLayoutPreset}
+        onResetLayout={resetWindowLayout}
       />
 
-      <main className="flex-1 min-h-0 flex overflow-hidden">
-        <LeftSidebar
-          activeTab={activeTab}
-          onTabChange={setActiveTab}
-          mediaAssets={editor.mediaAssets}
-          clips={editor.clips}
-          importStatus={editor.importStatus}
-          onImportFiles={editor.addMediaFiles}
-          onAddMediaToTimeline={(asset) => editor.addMediaToTimeline(asset)}
-          onRemoveMedia={editor.removeMediaAsset}
-          onAddTextClip={editor.addTextClip}
-          customPresets={customGraphicPresets}
-          onAddGraphic={(preset) => editor.addGraphicClip(preset)}
-          onDuplicatePreset={handleDuplicateGraphicPreset}
-          onDeletePreset={handleDeleteGraphicPreset}
-          onAddCaptionClips={editor.addCaptionClips}
-          onSeekTo={(t) => {
-            editor.setIsPlaying(false);
-            editor.setPlayhead(t);
-          }}
-        />
-
-        <PreviewPlayer
-          clips={editor.clips}
-          mediaAssets={editor.mediaAssets}
-          projectSettings={projectSettings}
-          playhead={editor.playhead}
-          projectDuration={editor.projectDuration}
-          isPlaying={editor.isPlaying}
-          selectedClipId={editor.selectedClipId}
-          onSelectClip={(id) => editor.setSelectedClipId(id)}
-          onTogglePlay={editor.togglePlay}
-          onStepFrame={(dir) => editor.stepFrame(dir, projectSettings.fps)}
-          onUpdateClip={editor.updateClip}
-          onPushHistory={editor.pushHistory}
-        />
-
-        <PropertiesPanel
-          selectedClip={editor.selectedClip}
-          clips={editor.clips}
-          mediaAssets={editor.mediaAssets}
-          onUpdateClip={editor.updateClip}
-          onApplyTextStyleToAll={editor.applyStyleToAllTextClips}
-          onSaveGraphicPreset={handleSaveGraphicPreset}
-          onRemoveSilence={(c) => {
-            editor.setIsPlaying(false);
-            setSilenceClip(c);
-          }}
-          onPushHistory={editor.pushHistory}
-        />
-      </main>
-
-      <Timeline
-        height={timelineHeight}
-        onResizeHeight={setTimelineHeight}
-        clips={editor.clips}
-        tracks={editor.tracks}
-        onAddTrack={editor.addTrack}
-        onRemoveTrack={editor.removeTrack}
-        mediaAssets={editor.mediaAssets}
-        selectedClipId={editor.selectedClipId}
-        selectedClipIds={editor.selectedClipIds}
-        onSelectClip={editor.setSelectedClipId}
-        onSelectClips={editor.setSelectedClipIds}
-        playhead={editor.playhead}
-        projectDuration={editor.projectDuration}
-        onSeek={(t) => {
-          editor.setIsPlaying(false);
-          editor.setPlayhead(t);
-        }}
-        zoom={editor.zoom}
-        onZoomChange={editor.setZoom}
-        onSplit={editor.splitAtPlayhead}
-        onDelete={editor.deleteSelectedClip}
-        canRemoveSilence={Boolean(
-          (editor.selectedClip &&
-            (editor.selectedClip.trackType === 'audio' ||
-              (editor.selectedClip.trackType === 'video' &&
-                editor.selectedClip.mediaType === 'video'))) ||
-            editor.clips.some(
-              (c) =>
-                c.trackType === 'audio' ||
-                (c.trackType === 'video' && c.mediaType === 'video')
-            )
-        )}
-        onRemoveSilence={() => {
-          const target =
-            editor.selectedClip &&
-            (editor.selectedClip.trackType === 'audio' ||
-              (editor.selectedClip.trackType === 'video' &&
-                editor.selectedClip.mediaType === 'video'))
-              ? editor.selectedClip
-              : editor.clips.find(
-                  (c): c is VideoClip | AudioClip =>
-                    c.trackType === 'audio' ||
-                    (c.trackType === 'video' && c.mediaType === 'video')
-                ) ?? null;
-          if (target) {
-            editor.setIsPlaying(false);
-            setSilenceClip(target);
-          }
-        }}
-        onUpdateClip={editor.updateClip}
-        onPushHistory={editor.pushHistory}
-        onDropMedia={(asset, startTime, trackIndex) =>
-          editor.addMediaToTimeline(asset, startTime, trackIndex)
-        }
-        onDropText={(preset, startTime, trackIndex) =>
-          editor.addTextClip(preset, trackIndex, startTime)
-        }
-        onDropGraphic={(preset, startTime, trackIndex) =>
-          editor.addGraphicClip(preset, trackIndex, startTime)
-        }
-      />
+      {layoutPreset === 'portrait' ? (
+        <div className="flex-1 min-h-0 flex overflow-hidden">
+          <div style={{ width: layoutSizes.leftW }} className="shrink-0 h-full overflow-hidden">
+            {sidebarEl}
+          </div>
+          <LayoutSplitter
+            orientation="vertical"
+            onDragDelta={(dx) =>
+              setLayoutSizes((s) => ({
+                ...s,
+                leftW: clamp(s.leftW + dx, 220, 560),
+              }))
+            }
+          />
+          <div className="flex-1 min-w-0 h-full flex overflow-hidden">
+            {previewEl}
+          </div>
+          <LayoutSplitter
+            orientation="vertical"
+            onDragDelta={(dx) =>
+              setLayoutSizes((s) => ({
+                ...s,
+                portraitRightW: clamp(s.portraitRightW - dx, 280, 760),
+              }))
+            }
+          />
+          <div
+            style={{ width: layoutSizes.portraitRightW }}
+            className="shrink-0 h-full flex flex-col overflow-hidden"
+          >
+            <div
+              style={{ height: layoutSizes.portraitPropsH }}
+              className="shrink-0 w-full overflow-hidden"
+            >
+              {propertiesEl}
+            </div>
+            <LayoutSplitter
+              orientation="horizontal"
+              onDragDelta={(dy) =>
+                setLayoutSizes((s) => ({
+                  ...s,
+                  portraitPropsH: clamp(s.portraitPropsH + dy, 150, 560),
+                }))
+              }
+            />
+            <div className="flex-1 min-h-0 w-full overflow-hidden">
+              {timelineEl}
+            </div>
+          </div>
+          {aiEl && (
+            <>
+              <LayoutSplitter
+                orientation="vertical"
+                onDragDelta={(dx) =>
+                  setLayoutSizes((s) => ({
+                    ...s,
+                    aiW: clamp(s.aiW - dx, 260, 560),
+                  }))
+                }
+              />
+              <div style={{ width: layoutSizes.aiW }} className="shrink-0 h-full overflow-hidden">
+                {aiEl}
+              </div>
+            </>
+          )}
+        </div>
+      ) : layoutPreset === 'split' ? (
+        <div className="flex-1 min-h-0 flex overflow-hidden">
+          <div className="flex-1 min-w-0 h-full flex flex-col overflow-hidden">
+            <div className="flex-1 min-h-0 flex overflow-hidden">{previewEl}</div>
+            <LayoutSplitter
+              orientation="horizontal"
+              onDragDelta={(dy) =>
+                setLayoutSizes((s) => ({
+                  ...s,
+                  timelineH: clamp(s.timelineH - dy, 160, 560),
+                }))
+              }
+            />
+            <div style={{ height: layoutSizes.timelineH }} className="shrink-0 w-full overflow-hidden">
+              {timelineEl}
+            </div>
+          </div>
+          <LayoutSplitter
+            orientation="vertical"
+            onDragDelta={(dx) =>
+              setLayoutSizes((s) => ({
+                ...s,
+                splitRightW: clamp(s.splitRightW - dx, 260, 620),
+              }))
+            }
+          />
+          <div
+            style={{ width: layoutSizes.splitRightW }}
+            className="shrink-0 h-full flex flex-col overflow-hidden"
+          >
+            <div style={{ height: layoutSizes.splitMediaH }} className="shrink-0 w-full overflow-hidden">
+              {sidebarEl}
+            </div>
+            <LayoutSplitter
+              orientation="horizontal"
+              onDragDelta={(dy) =>
+                setLayoutSizes((s) => ({
+                  ...s,
+                  splitMediaH: clamp(s.splitMediaH + dy, 180, 560),
+                }))
+              }
+            />
+            <div className="flex-1 min-h-0 w-full overflow-hidden">
+              {propertiesEl}
+            </div>
+          </div>
+          {aiEl && (
+            <>
+              <LayoutSplitter
+                orientation="vertical"
+                onDragDelta={(dx) =>
+                  setLayoutSizes((s) => ({
+                    ...s,
+                    aiW: clamp(s.aiW - dx, 260, 560),
+                  }))
+                }
+              />
+              <div style={{ width: layoutSizes.aiW }} className="shrink-0 h-full overflow-hidden">
+                {aiEl}
+              </div>
+            </>
+          )}
+        </div>
+      ) : layoutPreset === 'timeline-focus' ? (
+        <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
+          <div className="flex-1 min-h-0 flex overflow-hidden">
+            <div className="flex-1 min-w-0 h-full flex overflow-hidden">
+              {previewEl}
+            </div>
+            <LayoutSplitter
+              orientation="vertical"
+              onDragDelta={(dx) =>
+                setLayoutSizes((s) => ({
+                  ...s,
+                  leftW: clamp(s.leftW - dx, 220, 560),
+                }))
+              }
+            />
+            <div style={{ width: layoutSizes.leftW }} className="shrink-0 h-full overflow-hidden">
+              {sidebarEl}
+            </div>
+            <LayoutSplitter
+              orientation="vertical"
+              onDragDelta={(dx) =>
+                setLayoutSizes((s) => ({
+                  ...s,
+                  rightW: clamp(s.rightW - dx, 220, 520),
+                }))
+              }
+            />
+            <div style={{ width: layoutSizes.rightW }} className="shrink-0 h-full overflow-hidden">
+              {propertiesEl}
+            </div>
+            {aiEl && (
+              <>
+                <LayoutSplitter
+                  orientation="vertical"
+                  onDragDelta={(dx) =>
+                    setLayoutSizes((s) => ({
+                      ...s,
+                      aiW: clamp(s.aiW - dx, 260, 560),
+                    }))
+                  }
+                />
+                <div style={{ width: layoutSizes.aiW }} className="shrink-0 h-full overflow-hidden">
+                  {aiEl}
+                </div>
+              </>
+            )}
+          </div>
+          <LayoutSplitter
+            orientation="horizontal"
+            onDragDelta={(dy) =>
+              setLayoutSizes((s) => ({
+                ...s,
+                timelineH: clamp(s.timelineH - dy, 160, 620),
+              }))
+            }
+          />
+          <div style={{ height: layoutSizes.timelineH }} className="shrink-0 w-full overflow-hidden">
+            {timelineEl}
+          </div>
+        </div>
+      ) : (
+        <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
+          <div className="flex-1 min-h-0 flex overflow-hidden">
+            <div style={{ width: layoutSizes.leftW }} className="shrink-0 h-full overflow-hidden">
+              {sidebarEl}
+            </div>
+            <LayoutSplitter
+              orientation="vertical"
+              onDragDelta={(dx) =>
+                setLayoutSizes((s) => ({
+                  ...s,
+                  leftW: clamp(s.leftW + dx, 220, 560),
+                }))
+              }
+            />
+            <div className="flex-1 min-w-0 h-full flex overflow-hidden">
+              {previewEl}
+            </div>
+            <LayoutSplitter
+              orientation="vertical"
+              onDragDelta={(dx) =>
+                setLayoutSizes((s) => ({
+                  ...s,
+                  rightW: clamp(s.rightW - dx, 220, 520),
+                }))
+              }
+            />
+            <div style={{ width: layoutSizes.rightW }} className="shrink-0 h-full overflow-hidden">
+              {propertiesEl}
+            </div>
+            {aiEl && (
+              <>
+                <LayoutSplitter
+                  orientation="vertical"
+                  onDragDelta={(dx) =>
+                    setLayoutSizes((s) => ({
+                      ...s,
+                      aiW: clamp(s.aiW - dx, 260, 560),
+                    }))
+                  }
+                />
+                <div style={{ width: layoutSizes.aiW }} className="shrink-0 h-full overflow-hidden">
+                  {aiEl}
+                </div>
+              </>
+            )}
+          </div>
+          <LayoutSplitter
+            orientation="horizontal"
+            onDragDelta={(dy) =>
+              setLayoutSizes((s) => ({
+                ...s,
+                timelineH: clamp(s.timelineH - dy, 160, 560),
+              }))
+            }
+          />
+          <div style={{ height: layoutSizes.timelineH }} className="shrink-0 w-full overflow-hidden">
+            {timelineEl}
+          </div>
+        </div>
+      )}
 
       <ShortcutToast toast={toast} />
 
@@ -746,6 +1316,7 @@ export function App() {
         projectName={editor.projectName}
         projectSettings={projectSettings}
         clips={editor.clips}
+        selectedClip={editor.selectedClip}
         mediaAssets={editor.mediaAssets}
       />
 
@@ -766,6 +1337,24 @@ export function App() {
             editor.setSelectedClipId(replacementClips[0].id);
           }
         }}
+      />
+
+      <AiSettingsModal
+        key={aiSettingsOpen ? 'ai-settings-open' : 'ai-settings-closed'}
+        open={aiSettingsOpen}
+        activeProviderId={aiSettings.activeProviderId}
+        profiles={aiSettings.profiles}
+        onClose={() => setAiSettingsOpen(false)}
+        onSave={(activeProviderId, profiles) => {
+          setAiSettings({ activeProviderId, profiles });
+          saveAiSettings(activeProviderId, profiles);
+        }}
+      />
+
+      <McpModal
+        open={mcpOpen}
+        onClose={() => setMcpOpen(false)}
+        onStatusChange={(s) => setMcpRunning(s.mcpRunning)}
       />
     </div>
   );

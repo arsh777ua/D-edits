@@ -1,6 +1,19 @@
 export type MediaType = 'video' | 'image' | 'audio';
 export type TrackType = 'video' | 'audio' | 'text' | 'captions' | 'graphics';
-export type SidebarTab = 'media' | 'text' | 'captions' | 'audio' | 'graphics';
+export type SidebarTab = 'media' | 'text' | 'captions' | 'audio' | 'graphics' | 'assets';
+export type CustomAssetCategory = 'sfx' | 'media' | 'gifs' | 'music';
+
+export interface CustomAssetItem {
+  id: string;
+  category: CustomAssetCategory;
+  fileName: string;
+  name: string;
+  ext: string;
+  size: number;
+  mimeType: string;
+  mediaType: MediaType;
+  url: string;
+}
 export type PlaybackSpeed = 0.5 | 1 | 1.5 | 2;
 
 export interface CaptionWord {
@@ -48,6 +61,16 @@ export interface TimelineTrack {
   label: string;
 }
 
+export interface TimelineGap {
+  id: string;
+  trackType: TrackType;
+  trackIndex: number;
+  startTime: number;
+  endTime: number;
+  duration: number;
+  isLeading: boolean;
+}
+
 export interface VideoClip extends BaseClip {
   trackType: 'video';
   mediaId: string;
@@ -64,6 +87,9 @@ export interface VideoClip extends BaseClip {
   speed: PlaybackSpeed;
   brightness: number; // 0.2 - 2.0 (1 = normal)
   contrast: number; // 0.2 - 2.0 (1 = normal)
+  isCompound?: boolean;
+  compoundClips?: TimelineClip[];
+  renderedMediaId?: string;
 }
 
 export interface AudioClip extends BaseClip {
@@ -140,7 +166,16 @@ export type GraphicTemplateId =
   | 'floating-object-showcase'
   | 'perspective-caption'
   | 'moving-grid-pop-text'
-  | 'moving-grid-counter';
+  | 'moving-grid-counter'
+  | 'chapter-reveal'
+  | 'keyword-callout'
+  | 'comparison-split'
+  | 'google-search'
+  | 'time-clock'
+  | 'progress-bar-stats'
+  | 'bar-line-graph'
+  | 'math-equation-solve'
+  | 'math-percentage-delta';
 
 export type GraphicLayerType =
   | 'text'

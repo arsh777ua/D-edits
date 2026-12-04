@@ -3,8 +3,14 @@ import path from 'node:path'
 import tailwindcss from '@tailwindcss/vite'
 import react from '@vitejs/plugin-react'
 import { defineConfig, type Plugin } from 'vite'
+import { attachAiChatMiddleware } from './server/ai-chat.mjs'
+import { attachCustomAssetsMiddleware } from './server/custom-assets.mjs'
 import { startBridgeServer } from './server/mcp-bridge.mjs'
-import { attachNativeExportMiddleware } from './server/native-export.mjs'
+import { attachMcpManagerMiddleware } from './server/mcp-manager.mjs'
+import {
+  attachNativeExportMiddleware,
+  detectBestH264Encoder,
+} from './server/native-export.mjs'
 
 const SFX_DIR = path.resolve(process.cwd(), 'custom assets', 'sfx')
 const AUDIO_EXTS = new Set(['.mp3', '.wav', '.ogg', '.m4a', '.aac'])
@@ -84,20 +90,31 @@ function sfxLibraryPlugin(): Plugin {
   return {
     name: 'dedits-sfx-library',
     configureServer(server) {
+      void detectBestH264Encoder()
       attachMiddleware(server.middlewares)
+      attachCustomAssetsMiddleware(server.middlewares)
       attachNativeExportMiddleware(server.middlewares)
+      attachAiChatMiddleware(server.middlewares)
+      attachMcpManagerMiddleware(server.middlewares)
     },
     configurePreviewServer(server) {
+      void detectBestH264Encoder()
       attachMiddleware(server.middlewares)
+      attachCustomAssetsMiddleware(server.middlewares)
       attachNativeExportMiddleware(server.middlewares)
+      attachAiChatMiddleware(server.middlewares)
+      attachMcpManagerMiddleware(server.middlewares)
     },
   }
 }
 
-function cutliteMcpBridgePlugin(): Plugin {
+function deditsMcpBridgePlugin(): Plugin {
   return {
-    name: 'cutlite-mcp-bridge',
+    name: 'd-edits-mcp-bridge',
     configureServer() {
+      void startBridgeServer()
+    },
+    configurePreviewServer() {
       void startBridgeServer()
     },
   }
@@ -105,13 +122,21 @@ function cutliteMcpBridgePlugin(): Plugin {
 
 // https://vite.dev/config/
 export default defineConfig({
-  plugins: [react(), tailwindcss(), cutliteMcpBridgePlugin(), sfxLibraryPlugin()],
+  plugins: [react(), tailwindcss(), deditsMcpBridgePlugin(), sfxLibraryPlugin()],
   optimizeDeps: {
     exclude: ['@ffmpeg/ffmpeg', '@ffmpeg/util'],
   },
   server: {
     proxy: {
-      '/api': {
+      '/api/transcribe': {
+        target: 'http://127.0.0.1:8765',
+        changeOrigin: true,
+      },
+      '/api/health': {
+        target: 'http://127.0.0.1:8765',
+        changeOrigin: true,
+      },
+      '/api/default-location': {
         target: 'http://127.0.0.1:8765',
         changeOrigin: true,
       },

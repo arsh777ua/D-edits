@@ -1,42 +1,56 @@
 import {
+  ArrowLeftRight,
   Captions,
   Film,
+  Layers,
+  Loader2,
   Maximize2,
   Music,
+  Package,
   Plus,
   Scissors,
   Sparkles,
   Trash2,
   Type,
+  Ungroup,
   VolumeX,
   X,
+  Zap,
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
 import { useMemo, useRef, useState } from 'react';
 import type {
+  CustomAssetItem,
   GraphicPreset,
   MediaAsset,
   TextClip,
   TimelineClip,
+  TimelineGap,
   TimelineTrack,
   TrackType,
 } from '../types/editor';
 import { clamp, formatDuration } from '../utils/time';
-import { MIN_CLIP_DURATION, snapTime } from '../utils/timeline';
+import { findTrackGaps, MIN_CLIP_DURATION, snapTime } from '../utils/timeline';
 
 interface TimelineProps {
   height: number;
+  fillHeight?: boolean;
   onResizeHeight: (h: number) => void;
   clips: TimelineClip[];
   tracks: TimelineTrack[];
   onAddTrack: (type: TrackType) => void;
   onRemoveTrack: (type: TrackType, index: number) => void;
+  onRemoveEmptyTracks: () => void;
   mediaAssets: MediaAsset[];
   selectedClipId: string | null;
   selectedClipIds: string[];
   onSelectClip: (id: string | null, additive?: boolean) => void;
   onSelectClips: (ids: string[]) => void;
+  selectedGaps: TimelineGap[];
+  onSelectGap: (gap: TimelineGap, additive?: boolean) => void;
+  onSelectGaps: (gaps: TimelineGap[]) => void;
+  onDeleteGaps: (gaps: TimelineGap[]) => void;
   playhead: number;
   projectDuration: number;
   onSeek: (time: number) => void;
@@ -44,6 +58,13 @@ interface TimelineProps {
   onZoomChange: (zoom: number) => void;
   onSplit: () => void;
   onDelete: () => void;
+  onCreateCompound?: () => void;
+  onUncompound?: () => void;
+  renderScope?: 'timeline' | 'selected';
+  onRenderScopeChange?: (scope: 'timeline' | 'selected') => void;
+  onRender?: () => void;
+  isTimelineRendered?: boolean;
+  compoundRenderStatus?: string | null;
   canRemoveSilence?: boolean;
   onRemoveSilence?: () => void;
   onUpdateClip: (
@@ -53,6 +74,11 @@ interface TimelineProps {
   ) => void;
   onPushHistory: (snapshot: TimelineClip[]) => void;
   onDropMedia: (asset: MediaAsset, startTime: number, trackIndex?: number) => void;
+  onDropCustomAsset?: (
+    item: CustomAssetItem,
+    startTime: number,
+    trackIndex?: number
+  ) => void;
   onDropText?: (
     preset: Partial<TextClip>,
     startTime: number,
@@ -78,16 +104,22 @@ const TRACK_STYLE: Record<
 
 export function Timeline({
   height,
+  fillHeight = false,
   onResizeHeight,
   clips,
   tracks,
   onAddTrack,
   onRemoveTrack,
+  onRemoveEmptyTracks,
   mediaAssets,
   selectedClipId,
   selectedClipIds,
   onSelectClip,
   onSelectClips,
+  selectedGaps,
+  onSelectGap,
+  onSelectGaps,
+  onDeleteGaps,
   playhead,
   projectDuration,
   onSeek,
@@ -95,11 +127,19 @@ export function Timeline({
   onZoomChange,
   onSplit,
   onDelete,
+  onCreateCompound,
+  onUncompound,
+  renderScope = 'timeline',
+  onRenderScopeChange,
+  onRender,
+  isTimelineRendered = false,
+  compoundRenderStatus,
   canRemoveSilence,
   onRemoveSilence,
   onUpdateClip,
   onPushHistory,
   onDropMedia,
+  onDropCustomAsset,
   onDropText,
   onDropGraphic,
 }: TimelineProps) {
@@ -118,10 +158,61 @@ export function Timeline({
     return map;
   }, [mediaAssets]);
 
-  const timelineTotalSec = Math.max(30, Math.ceil(projectDuration + 12));
+  const { gapsByTrack, allGaps, betweenGaps } = useMemo(() => {
+    const map = new Map<string, TimelineGap[]>();
+    const all: TimelineGap[] = [];
+    for (const track of tracks) {
+      const trackGaps = findTrackGaps(clips, track.type, track.index);
+      map.set(`${track.type}:${track.index}`, trackGaps);
+      all.push(...trackGaps);
+    }
+    return {
+      gapsByTrack: map,
+      allGaps: all,
+      betweenGaps: all.filter((g) => !g.isLeading),
+    };
+  }, [clips, tracks]);
+
+  const selectedGapIdSet = useMemo(
+    () => new Set(selectedGaps.map((g) => g.id)),
+    [selectedGaps]
+  );
+
+  const emptyTrackCount = useMemo(() => {
+    const nonEmpty = tracks.filter((t) =>
+      clips.some((c) => c.trackType === t.type && (c.trackIndex ?? 0) === t.index)
+    );
+    if (nonEmpty.length > 0) return tracks.length - nonEmpty.length;
+    return Math.max(0, tracks.length - 1);
+  }, [tracks, clips]);
+
+  const allBetweenGapsSelected =
+    betweenGaps.length > 0 &&
+    betweenGaps.every((g) => selectedGapIdSet.has(g.id));
+
+  const selectedSingleClip = useMemo(
+    () =>
+      selectedClipIds.length === 1
+        ? clips.find((c) => c.id === selectedClipIds[0])
+        : undefined,
+    [clips, selectedClipIds]
+  );
+
+  const selectedCompoundClip =
+    selectedSingleClip?.trackType === 'video' && selectedSingleClip.isCompound
+      ? selectedSingleClip
+      : undefined;
+
+  const canCreateCompound =
+    selectedClipIds.length >= 2 ||
+    (selectedClipIds.length === 1 && !selectedCompoundClip);
+
+  const timelineTotalSec =
+    projectDuration > 0 ? Math.max(10, Math.ceil(projectDuration + 1)) : 30;
   const timelineWidthPx = timelineTotalSec * zoom;
 
-  const tickInterval = zoom >= 80 ? 1 : zoom >= 40 ? 2 : 5;
+  const tickInterval =
+    zoom >= 80 ? 1 : zoom >= 40 ? 2 : zoom >= 15 ? 5 : zoom >= 6 ? 15 : zoom >= 2 ? 30 : 60;
   const ticks = useMemo(() => {
     const arr: number[] = [];
     for (let t = 0; t <= timelineTotalSec; t += tickInterval) {
@@ -133,24 +224,24 @@ export function Timeline({
   const handleFitTimeline = () => {
     const el = scrollContainerRef.current;
     if (!el) return;
-    const availW = Math.max(200, el.clientWidth - 112 - 24);
-    const targetDur = Math.max(projectDuration, 5);
-    const fitZoom = clamp(availW / targetDur, 10, 160);
-    onZoomChange(Math.round(fitZoom));
-    el.scrollLeft = 0;
+    const availW = Math.max(120, el.clientWidth - 112 - 16);
+    const fitZoom = clamp(
+      Math.floor((availW / timelineTotalSec) * 10) / 10,
+      0.5,
+      160
+    );
+    onZoomChange(fitZoom);
+    requestAnimationFrame(() => {
+      if (scrollContainerRef.current) {
+        scrollContainerRef.current.scrollLeft = 0;
+      }
+    });
   };
 
-  // Mouse wheel shortcuts: Alt+Scroll = horizontal move, Ctrl+Scroll = zoom, Shift+Scroll = scrub playhead
+  // Mouse wheel shortcuts: Alt+Scroll = horizontal move, Shift+Scroll = scrub playhead
   const handleWheel = (e: React.WheelEvent<HTMLDivElement>) => {
     const container = scrollContainerRef.current;
     if (!container) return;
-
-    if (e.ctrlKey || e.metaKey) {
-      e.preventDefault();
-      const delta = e.deltaY < 0 ? 12 : -12;
-      onZoomChange(clamp(zoom + delta, 15, 160));
-      return;
-    }
 
     if (e.altKey) {
       e.preventDefault();
@@ -269,8 +360,22 @@ export function Timeline({
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
       setMarquee(null);
-      if (!dragged && !additive) {
-        onSelectClip(null);
+      if (!dragged) {
+        const gapEl = (e.target as HTMLElement | null)?.closest<HTMLElement>(
+          '[data-gap-id]'
+        );
+        const gapId = gapEl?.getAttribute('data-gap-id');
+        if (gapId) {
+          const gap = allGaps.find((g) => g.id === gapId);
+          if (gap) {
+            onSelectGap(gap, additive);
+            return;
+          }
+        }
+        if (!additive) {
+          onSelectClip(null);
+          onSelectGaps([]);
+        }
       }
     };
 
@@ -452,6 +557,28 @@ export function Timeline({
       return;
     }
 
+    const customAssetPayload = e.dataTransfer.getData(
+      'application/x-cutlite-custom-asset'
+    );
+    if (customAssetPayload) {
+      try {
+        const item = JSON.parse(customAssetPayload) as CustomAssetItem;
+        if (targetTrack === 'audio' && item.mediaType !== 'audio') return;
+        if (targetTrack === 'video' && item.mediaType === 'audio') return;
+        if (
+          targetTrack === 'text' ||
+          targetTrack === 'captions' ||
+          targetTrack === 'graphics'
+        ) {
+          return;
+        }
+        onDropCustomAsset?.(item, dropTime, targetIndex);
+      } catch {
+        // Ignore invalid payload
+      }
+      return;
+    }
+
     const assetId = e.dataTransfer.getData('application/x-cutlite-media');
     if (!assetId) return;
     const asset = assetMap.get(assetId);
@@ -466,18 +593,22 @@ export function Timeline({
 
   return (
     <section
-      style={{ height }}
-      className="shrink-0 bg-[#14161b] border-t border-[#262932] flex flex-col select-none relative"
+      style={fillHeight ? undefined : { height }}
+      className={`${
+        fillHeight ? 'h-full w-full' : 'shrink-0 border-t border-[#262932]'
+      } bg-[#14161b] flex flex-col select-none relative`}
     >
-      {/* Top Resize Handle */}
-      <div
-        onPointerDown={handleResizePointerDown}
-        title="Drag to resize timeline"
-        className="h-1.5 w-full cursor-ns-resize hover:bg-[#00d4c6]/50 transition-colors shrink-0"
-      />
+      {/* Top Resize Handle (docked mode only) */}
+      {!fillHeight && (
+        <div
+          onPointerDown={handleResizePointerDown}
+          title="Drag to resize timeline"
+          className="h-1.5 w-full cursor-ns-resize hover:bg-[#00d4c6]/50 transition-colors shrink-0"
+        />
+      )}
 
       {/* Timeline Toolbar */}
-      <div className="h-9 px-3 border-b border-[#22252e] flex items-center justify-between gap-2 shrink-0 bg-[#16181d]">
+      <div className="min-h-9 py-1 px-3 border-b border-[#22252e] flex flex-wrap items-center justify-between gap-2 shrink-0 bg-[#16181d]">
         <div className="flex items-center gap-1.5">
           <button
             type="button"
@@ -492,12 +623,43 @@ export function Timeline({
           <button
             type="button"
             onClick={onDelete}
-            disabled={selectedClipIds.length === 0}
-            title="Delete selected clip (F / Delete)"
+            disabled={selectedClipIds.length === 0 && selectedGaps.length === 0}
+            title={
+              selectedGaps.length > 0
+                ? 'Delete selected blank space (F / Delete)'
+                : 'Delete selected clip (F / Delete)'
+            }
             className="flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs text-[#d0d4dc] hover:text-red-400 hover:bg-[#232630] disabled:opacity-35 disabled:pointer-events-none transition-colors cursor-pointer"
           >
             <Trash2 className="w-3.5 h-3.5" />
-            <span>Delete</span>
+            <span>
+              {selectedGaps.length > 0
+                ? `Delete Gap${selectedGaps.length > 1 ? `s (${selectedGaps.length})` : ''}`
+                : 'Delete'}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() =>
+              onSelectGaps(allBetweenGapsSelected ? [] : betweenGaps)
+            }
+            disabled={betweenGaps.length === 0}
+            title={
+              allBetweenGapsSelected
+                ? 'Clear blank space selection'
+                : `Select all ${betweenGaps.length} blank space(s) between clips`
+            }
+            className={`flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs transition-colors cursor-pointer disabled:opacity-35 disabled:pointer-events-none ${
+              allBetweenGapsSelected
+                ? 'bg-[#00d4c6]/15 text-[#00d4c6] border border-[#00d4c6]/50'
+                : 'text-[#d0d4dc] hover:text-[#00d4c6] hover:bg-[#232630]'
+            }`}
+          >
+            <ArrowLeftRight className="w-3.5 h-3.5" />
+            <span>
+              Select Gaps{betweenGaps.length > 0 ? ` (${betweenGaps.length})` : ''}
+            </span>
           </button>
 
           {onRemoveSilence && (
@@ -511,6 +673,102 @@ export function Timeline({
               <VolumeX className="w-3.5 h-3.5" />
               <span>Remove Silence</span>
             </button>
+          )}
+
+          {onCreateCompound && (
+            <button
+              type="button"
+              onClick={onCreateCompound}
+              disabled={!canCreateCompound}
+              title="Group selected clips into a Compound Clip"
+              className="flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs text-[#d0d4dc] hover:text-[#a78bfa] hover:bg-[#232630] disabled:opacity-35 disabled:pointer-events-none transition-colors cursor-pointer"
+            >
+              <Package className="w-3.5 h-3.5" />
+              <span>Compound</span>
+            </button>
+          )}
+
+          {onUncompound && selectedCompoundClip && (
+            <button
+              type="button"
+              onClick={onUncompound}
+              title="Expand Compound Clip back into individual clips"
+              className="flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs text-[#c4b5fd] hover:text-white bg-[#2a234d]/60 hover:bg-[#382e66] transition-colors cursor-pointer"
+            >
+              <Ungroup className="w-3.5 h-3.5" />
+              <span>Uncompound</span>
+            </button>
+          )}
+
+          {onRender && (
+            <div className="flex items-center gap-1 ml-0.5">
+              {onRenderScopeChange && (
+                <select
+                  value={
+                    renderScope === 'selected' && selectedSingleClip
+                      ? 'selected'
+                      : 'timeline'
+                  }
+                  onChange={(e) =>
+                    onRenderScopeChange(
+                      e.target.value as 'timeline' | 'selected'
+                    )
+                  }
+                  aria-label="Render target"
+                  title="Choose whether to render the whole timeline or the selected clip/compound"
+                  className="bg-[#1e2028] border border-[#2a2d36] rounded px-1.5 py-1 text-[11px] text-[#d0d4dc] outline-none cursor-pointer"
+                >
+                  <option value="timeline">Whole Timeline</option>
+                  <option value="selected" disabled={!selectedSingleClip}>
+                    {selectedCompoundClip
+                      ? 'Selected Compound'
+                      : selectedSingleClip
+                        ? 'Selected Clip'
+                        : 'Selected Clip (none)'}
+                  </option>
+                </select>
+              )}
+
+              <button
+                type="button"
+                onClick={onRender}
+                disabled={
+                  Boolean(compoundRenderStatus) ||
+                  clips.length === 0 ||
+                  (renderScope === 'selected' && !selectedSingleClip)
+                }
+                title={
+                  renderScope === 'selected' && selectedSingleClip
+                    ? `Pre-render ${selectedSingleClip.name} for smoother playback`
+                    : 'Pre-render the whole timeline for smoother playback'
+                }
+                className={`flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs transition-colors cursor-pointer disabled:opacity-35 disabled:pointer-events-none ${
+                  renderScope === 'timeline' && isTimelineRendered
+                    ? 'bg-[#00d4c6]/15 text-[#00d4c6] border border-[#00d4c6]/50'
+                    : 'text-[#d0d4dc] hover:text-[#00d4c6] hover:bg-[#232630]'
+                }`}
+              >
+                {compoundRenderStatus ? (
+                  <>
+                    <Loader2 className="w-3.5 h-3.5 animate-spin text-[#00d4c6]" />
+                    <span className="text-[#00d4c6]">{compoundRenderStatus}</span>
+                  </>
+                ) : (
+                  <>
+                    <Zap className="w-3.5 h-3.5 text-[#00d4c6]" />
+                    <span>
+                      {renderScope === 'selected' && selectedSingleClip
+                        ? selectedCompoundClip
+                          ? 'Render Compound'
+                          : 'Render Clip'
+                        : isTimelineRendered
+                          ? 'Rendered'
+                          : 'Render'}
+                    </span>
+                  </>
+                )}
+              </button>
+            </div>
           )}
 
           <div className="h-4 w-px bg-[#262932] mx-1" />
@@ -562,19 +820,35 @@ export function Timeline({
               <Plus className="w-3 h-3 text-[#00d4c6]" />
               <span>Audio</span>
             </button>
+            <button
+              type="button"
+              onClick={onRemoveEmptyTracks}
+              disabled={emptyTrackCount === 0}
+              title={
+                emptyTrackCount > 0
+                  ? `Remove ${emptyTrackCount} empty layer(s) from timeline`
+                  : 'No empty layers to remove'
+              }
+              className="flex items-center gap-1 px-2 py-1 rounded text-[11px] bg-[#1e2028] border border-[#2a2d36] text-[#d0d4dc] hover:text-red-400 hover:border-red-400/50 disabled:opacity-35 disabled:pointer-events-none cursor-pointer ml-1"
+            >
+              <Layers className="w-3 h-3" />
+              <span>
+                Remove Empty{emptyTrackCount > 0 ? ` (${emptyTrackCount})` : ''}
+              </span>
+            </button>
           </div>
         </div>
 
         {/* Navigation Hint + Zoom Controls */}
         <div className="flex items-center gap-3">
           <span className="hidden lg:inline text-[10px] text-[#6d7382]">
-            Alt+Scroll: Move · Ctrl+Scroll: Zoom · Shift+Scroll: Scrub
+            Alt+Scroll: Move · Shift+Scroll: Scrub
           </span>
 
           <div className="flex items-center gap-1.5">
             <button
               type="button"
-              onClick={() => onZoomChange(clamp(zoom - 15, 10, 160))}
+              onClick={() => onZoomChange(clamp(zoom - 10, 0.5, 160))}
               title="Zoom out (-)"
               className="p-1 rounded text-[#9aa0ad] hover:text-white hover:bg-[#232630] cursor-pointer"
             >
@@ -582,8 +856,9 @@ export function Timeline({
             </button>
             <input
               type="range"
-              min={10}
+              min={0.5}
               max={160}
+              step={0.5}
               value={zoom}
               onChange={(e) => onZoomChange(Number(e.target.value))}
               aria-label="Timeline zoom"
@@ -591,7 +866,7 @@ export function Timeline({
             />
             <button
               type="button"
-              onClick={() => onZoomChange(clamp(zoom + 15, 10, 160))}
+              onClick={() => onZoomChange(clamp(zoom + 10, 0.5, 160))}
               title="Zoom in (+)"
               className="p-1 rounded text-[#9aa0ad] hover:text-white hover:bg-[#232630] cursor-pointer"
             >
@@ -615,7 +890,10 @@ export function Timeline({
         ref={scrollContainerRef}
         onWheel={handleWheel}
         onClick={(e) => {
-          if (e.target === e.currentTarget) onSelectClip(null);
+          if (e.target === e.currentTarget) {
+            onSelectClip(null);
+            onSelectGaps([]);
+          }
         }}
         className="flex-1 min-h-0 overflow-auto custom-scrollbar relative bg-[#111318]"
       >
@@ -696,6 +974,8 @@ export function Timeline({
                     c.trackType === track.type &&
                     (c.trackIndex ?? 0) === track.index
                 );
+                const trackGaps =
+                  gapsByTrack.get(`${track.type}:${track.index}`) ?? [];
                 return (
                   <div
                     key={track.id}
@@ -704,6 +984,7 @@ export function Timeline({
                     onDragOver={(e) => {
                       if (
                         e.dataTransfer.types.includes('application/x-cutlite-media') ||
+                        e.dataTransfer.types.includes('application/x-cutlite-custom-asset') ||
                         e.dataTransfer.types.includes('application/x-cutlite-text') ||
                         e.dataTransfer.types.includes('application/x-cutlite-graphic')
                       ) {
@@ -713,6 +994,51 @@ export function Timeline({
                     onDrop={(e) => handleTrackDrop(e, track.type, track.index)}
                     className={`${heightClass} relative bg-[#171920]/80 border-y border-[#22252e]/70 shrink-0`}
                   >
+                    {trackGaps.map((gap) => {
+                      const isGapSelected = selectedGapIdSet.has(gap.id);
+                      const leftPx = gap.startTime * zoom;
+                      const widthPx = Math.max(4, gap.duration * zoom);
+                      return (
+                        <div
+                          key={gap.id}
+                          data-gap-id={gap.id}
+                          style={{ left: leftPx, width: widthPx }}
+                          title={`Blank space (${gap.duration.toFixed(2)}s) — Click to select, Delete to close gap`}
+                          className={`group/gap absolute top-1 bottom-1 rounded border transition-colors flex items-center justify-center cursor-pointer ${
+                            isGapSelected
+                              ? 'bg-[#00d4c6]/18 border-dashed border-[#00d4c6] z-10'
+                              : 'bg-transparent border-transparent hover:bg-[#00d4c6]/10 hover:border-dashed hover:border-[#00d4c6]/45'
+                          }`}
+                        >
+                          {widthPx >= 42 && (
+                            <span
+                              className={`text-[10px] font-mono pointer-events-none select-none transition-opacity ${
+                                isGapSelected
+                                  ? 'text-[#00d4c6] opacity-100'
+                                  : 'text-[#8c92a0] opacity-0 group-hover/gap:opacity-100'
+                              }`}
+                            >
+                              {gap.duration.toFixed(1)}s
+                            </span>
+                          )}
+                          {isGapSelected && widthPx >= 26 && (
+                            <button
+                              type="button"
+                              onPointerDown={(e) => e.stopPropagation()}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onDeleteGaps([gap]);
+                              }}
+                              title="Delete this blank space"
+                              aria-label="Delete blank space"
+                              className="ml-1 p-0.5 rounded bg-[#14161b]/90 text-[#00d4c6] hover:text-red-400 hover:bg-[#232630] cursor-pointer"
+                            >
+                              <Trash2 className="w-3 h-3" />
+                            </button>
+                          )}
+                        </div>
+                      );
+                    })}
                     {trackClips.map((clip) => {
                       const isSelected =
                         clip.id === selectedClipId ||
@@ -724,7 +1050,10 @@ export function Timeline({
 
                       let colorClasses =
                         'bg-[#1f3b4d] border-[#2d5873] text-white';
-                      if (clip.trackType === 'audio') {
+                      if (clip.trackType === 'video' && clip.isCompound) {
+                        colorClasses =
+                          'bg-[#2a234d] border-[#5b48a8] text-[#ede9fe]';
+                      } else if (clip.trackType === 'audio') {
                         colorClasses =
                           'bg-[#1e3a32] border-[#2a5c4d] text-[#d5f5eb]';
                       } else if (clip.trackType === 'text') {
@@ -764,9 +1093,23 @@ export function Timeline({
                           )}
 
                           <div className="px-2 min-w-0 flex-1 flex items-center gap-1.5 pointer-events-none">
+                            {clip.trackType === 'video' && clip.isCompound && (
+                              <Package className="w-3 h-3 text-[#c4b5fd] shrink-0" />
+                            )}
                             <span className="text-[11px] font-medium truncate">
                               {clip.name}
                             </span>
+                            {clip.trackType === 'video' && clip.isCompound && (
+                              <span
+                                className={`text-[9px] font-mono px-1 rounded shrink-0 ${
+                                  clip.renderedMediaId
+                                    ? 'bg-[#00d4c6]/20 text-[#00d4c6]'
+                                    : 'bg-black/40 text-[#c4b5fd]'
+                                }`}
+                              >
+                                {clip.renderedMediaId ? 'Rendered' : 'Compound'}
+                              </span>
+                            )}
                             {clip.trackType === 'video' && clip.speed !== 1 && (
                               <span className="text-[9px] font-mono px-1 rounded bg-black/40 text-[#00d4c6]">
                                 {clip.speed}x

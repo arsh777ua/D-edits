@@ -28,6 +28,7 @@ interface PropertiesPanelProps {
   onSaveGraphicPreset?: (clip: GraphicClip, name: string) => void;
   onRemoveSilence?: (clip: VideoClip | AudioClip) => void;
   onPushHistory: (snapshot: TimelineClip[]) => void;
+  fillContainer?: boolean;
 }
 
 const SPEEDS: PlaybackSpeed[] = [0.5, 1, 1.5, 2];
@@ -87,6 +88,7 @@ export function PropertiesPanel({
   onSaveGraphicPreset,
   onRemoveSilence,
   onPushHistory,
+  fillContainer = false,
 }: PropertiesPanelProps) {
   const dragSnapshotRef = useRef<TimelineClip[] | null>(null);
 
@@ -103,7 +105,11 @@ export function PropertiesPanel({
 
   if (!selectedClip) {
     return (
-      <aside className="w-64 lg:w-72 shrink-0 bg-[#16181d] border-l border-[#262932] p-4 flex flex-col items-center justify-center text-center gap-2">
+      <aside
+        className={`${
+          fillContainer ? 'w-full h-full' : 'w-64 lg:w-72 shrink-0 border-l border-[#262932]'
+        } bg-[#16181d] p-4 flex flex-col items-center justify-center text-center gap-2`}
+      >
         <div className="w-10 h-10 rounded-full bg-[#1e2028] flex items-center justify-center text-[#555b69]">
           <Sliders className="w-5 h-5" />
         </div>
@@ -116,7 +122,11 @@ export function PropertiesPanel({
   }
 
   return (
-    <aside className="w-64 lg:w-72 shrink-0 bg-[#16181d] border-l border-[#262932] flex flex-col h-full overflow-hidden">
+    <aside
+      className={`${
+        fillContainer ? 'w-full' : 'w-64 lg:w-72 shrink-0 border-l border-[#262932]'
+      } bg-[#16181d] flex flex-col h-full overflow-hidden`}
+    >
       <div className="px-3.5 py-2.5 border-b border-[#262932] flex items-center justify-between">
         <div className="min-w-0">
           <h2 className="text-xs font-semibold uppercase tracking-wider text-[#9aa0ad]">

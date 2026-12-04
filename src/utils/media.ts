@@ -3,7 +3,23 @@ import { transcodeToH264 } from './exporter';
 import { uid } from './time';
 
 const VIDEO_EXTS = new Set(['mp4', 'mov', 'webm', 'm4v']);
-const IMAGE_EXTS = new Set(['png', 'jpg', 'jpeg', 'webp']);
+const IMAGE_EXTS = new Set([
+  'png',
+  'jpg',
+  'jpeg',
+  'webp',
+  'gif',
+  'bmp',
+  'svg',
+  'avif',
+  'ico',
+  'tif',
+  'tiff',
+  'jfif',
+  'heic',
+  'heif',
+  'apng',
+]);
 const AUDIO_EXTS = new Set(['mp3', 'wav', 'aac', 'm4a', 'ogg', 'flac']);
 
 export function detectMediaType(file: File): MediaType | null {

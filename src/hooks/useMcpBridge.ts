@@ -12,20 +12,27 @@ import type {
   TrackType,
   VideoClip,
 } from '../types/editor';
+import { fetchCustomAssetAsFile, fetchCustomAssets } from '../utils/customAssets';
 import { BUILTIN_GRAPHIC_PRESETS } from '../utils/graphicTemplates';
 import { DEFAULT_PROJECT_SETTINGS } from '../utils/projectConfig';
 import { fetchSfxList } from '../utils/sfx';
 import {
+  autoRemoveSilenceFromTimeline,
   buildClipsFromActiveSegments,
   decodeAssetAudioBuffer,
   detectActiveSegments,
   type SilenceRemovalOptions,
 } from '../utils/silenceRemoval';
 import {
+  deleteGapsFromClips,
+  findTrackGaps,
+  MIN_CLIP_DURATION,
   rippleDeleteLeftAtTime,
   rippleDeleteRightAtTime,
   splitClipAtTime,
 } from '../utils/timeline';
+import { uid } from '../utils/time';
+import { renderTimelineAudioToWav } from '../utils/timelineAudio';
 import type { useEditorState } from './useEditorState';
 
 const BRIDGE_URL = 'http://127.0.0.1:8766';
@@ -45,6 +52,7 @@ export interface McpBridgeOptions {
   onSaveGraphicPreset: (clip: GraphicClip, name: string) => void;
   onDeleteGraphicPreset: (presetId: string) => void;
   onSetExportOpen: (open: boolean) => void;
+  onRenderTimeline?: (scope: 'timeline' | 'selected', clipId?: string) => Promise<void>;
 }
 
 function serializeState(opts: McpBridgeOptions) {
@@ -332,7 +340,10 @@ export function useMcpBridge(options: McpBridgeOptions) {
               bgOpacity: typeof rawStyle.bgOpacity === 'number' ? rawStyle.bgOpacity : 0,
               outlineWidth: typeof rawStyle.outlineWidth === 'number' ? rawStyle.outlineWidth : 2,
             };
-            const trackIndex = typeof params.trackIndex === 'number' ? params.trackIndex : 0;
+            const trackIndex =
+              typeof params.trackIndex === 'number'
+                ? params.trackIndex
+                : undefined;
             editor.addCaptionClips(segments, style, trackIndex);
             await postResult(id, true, { count: segments.length });
             return;
@@ -462,7 +473,36 @@ export function useMcpBridge(options: McpBridgeOptions) {
           }
 
           case 'remove_silence': {
-            const clipId = String(params.clipId ?? '');
+            const rawClipId = params.clipId ? String(params.clipId) : '';
+            const silenceOpts: SilenceRemovalOptions = {
+              thresholdDb:
+                typeof params.thresholdDb === 'number' ? params.thresholdDb : -40,
+              minSilenceSec:
+                typeof params.minSilenceSec === 'number' ? params.minSilenceSec : 0.5,
+              paddingSec:
+                typeof params.paddingSec === 'number' ? params.paddingSec : 0.3,
+              rippleCloseGaps:
+                typeof params.rippleCloseGaps === 'boolean' ? params.rippleCloseGaps : true,
+            };
+
+            if (!rawClipId || rawClipId === 'all') {
+              const res = await autoRemoveSilenceFromTimeline(
+                editor.clips,
+                editor.mediaAssets,
+                silenceOpts
+              );
+              if (res.clipsProcessed > 0) {
+                editor.applyEdit(() => res.clips);
+              }
+              await postResult(id, true, {
+                mode: 'all',
+                clipsProcessed: res.clipsProcessed,
+                totalRemovedSeconds: Number(res.totalRemovedSeconds.toFixed(2)),
+              });
+              return;
+            }
+
+            const clipId = rawClipId;
             const target = editor.clips.find(
               (c): c is VideoClip | AudioClip =>
                 c.id === clipId && (c.trackType === 'video' || c.trackType === 'audio')
@@ -485,17 +525,6 @@ export function useMcpBridge(options: McpBridgeOptions) {
               await postResult(id, false, undefined, 'Cannot remove silence from an image clip');
               return;
             }
-
-            const silenceOpts: SilenceRemovalOptions = {
-              thresholdDb:
-                typeof params.thresholdDb === 'number' ? params.thresholdDb : -35,
-              minSilenceSec:
-                typeof params.minSilenceSec === 'number' ? params.minSilenceSec : 0.35,
-              paddingSec:
-                typeof params.paddingSec === 'number' ? params.paddingSec : 0.08,
-              rippleCloseGaps:
-                typeof params.rippleCloseGaps === 'boolean' ? params.rippleCloseGaps : true,
-            };
 
             const audioBuffer = await decodeAssetAudioBuffer(asset);
             const analysis = detectActiveSegments(audioBuffer, target, silenceOpts);
@@ -689,6 +718,1132 @@ export function useMcpBridge(options: McpBridgeOptions) {
             const index = Number(params.index ?? 0);
             editor.removeTrack(type, index);
             await postResult(id, true, { removed: { type, index } });
+            return;
+          }
+
+          case 'remove_empty_tracks': {
+            const beforeCount = editor.tracks.length;
+            editor.removeEmptyTracks();
+            await postResult(id, true, { previousTrackCount: beforeCount });
+            return;
+          }
+
+          case 'list_timeline_gaps': {
+            const filterType = params.trackType
+              ? (String(params.trackType) as TrackType)
+              : null;
+            const filterIndex =
+              typeof params.trackIndex === 'number' ? params.trackIndex : null;
+            const betweenOnly = Boolean(params.betweenClipsOnly);
+            const gaps = editor.tracks
+              .filter(
+                (t) =>
+                  (!filterType || t.type === filterType) &&
+                  (filterIndex === null || t.index === filterIndex)
+              )
+              .flatMap((t) => findTrackGaps(editor.clips, t.type, t.index))
+              .filter((g) => (!betweenOnly ? true : !g.isLeading));
+            await postResult(id, true, { count: gaps.length, gaps });
+            return;
+          }
+
+          case 'delete_timeline_gaps': {
+            const allGaps = editor.tracks.flatMap((t) =>
+              findTrackGaps(editor.clips, t.type, t.index)
+            );
+            let targetGaps = allGaps;
+            if (Array.isArray(params.gapIds) && params.gapIds.length > 0) {
+              const idSet = new Set(params.gapIds.map(String));
+              targetGaps = allGaps.filter((g) => idSet.has(g.id));
+            } else if (params.allBetweenClips !== false) {
+              targetGaps = allGaps.filter((g) => !g.isLeading);
+            }
+            if (targetGaps.length === 0) {
+              await postResult(id, true, { deletedCount: 0 });
+              return;
+            }
+            editor.applyEdit((prev) => deleteGapsFromClips(prev, targetGaps));
+            await postResult(id, true, {
+              deletedCount: targetGaps.length,
+              deletedGaps: targetGaps.map((g) => g.id),
+            });
+            return;
+          }
+
+          case 'list_custom_assets': {
+            const all = await fetchCustomAssets();
+            const cat = params.category ? String(params.category) : null;
+            if (cat && cat in all) {
+              await postResult(id, true, {
+                category: cat,
+                assets: all[cat as keyof typeof all],
+              });
+            } else {
+              await postResult(id, true, { categories: all });
+            }
+            return;
+          }
+
+          case 'import_custom_asset': {
+            const all = await fetchCustomAssets();
+            const fileName = String(params.fileName ?? '');
+            const category = params.category ? String(params.category) : null;
+            const pool =
+              category && category in all
+                ? all[category as keyof typeof all]
+                : [...all.sfx, ...all.media, ...all.gifs, ...all.music];
+            const found = pool.find(
+              (a) =>
+                a.fileName === fileName ||
+                a.name.toLowerCase() === fileName.toLowerCase() ||
+                a.id === fileName
+            );
+            if (!found) {
+              await postResult(
+                id,
+                false,
+                undefined,
+                `Custom asset not found: ${fileName}`
+              );
+              return;
+            }
+            const file = await fetchCustomAssetAsFile(found);
+            const created = await editor.addMediaFiles([file]);
+            if (created.length === 0) {
+              await postResult(
+                id,
+                false,
+                undefined,
+                `Failed to import custom asset: ${found.fileName}`
+              );
+              return;
+            }
+            const asset = created[0];
+            const addToTimeline = params.addToTimeline !== false;
+            if (addToTimeline) {
+              const startTime =
+                typeof params.startTime === 'number'
+                  ? params.startTime
+                  : undefined;
+              const trackIndex =
+                typeof params.trackIndex === 'number' ? params.trackIndex : 0;
+              editor.addMediaToTimeline(asset, startTime, trackIndex);
+            }
+            await postResult(id, true, {
+              assetId: asset.id,
+              name: asset.name,
+              type: asset.type,
+              duration: asset.duration,
+              addedToTimeline: addToTimeline,
+            });
+            return;
+          }
+
+          case 'transcribe_timeline': {
+            const mode = params.mode === 'english' ? 'english' : 'hinglish';
+            const clipIds = Array.isArray(params.clipIds)
+              ? new Set(params.clipIds.map(String))
+              : null;
+            const targetClips = clipIds
+              ? editor.clips.filter((c) => clipIds.has(c.id))
+              : editor.clips;
+            if (targetClips.length === 0) {
+              await postResult(id, false, undefined, 'No clips to transcribe');
+              return;
+            }
+            const wav = await renderTimelineAudioToWav(
+              targetClips,
+              editor.mediaAssets
+            );
+            if (!wav) {
+              await postResult(
+                id,
+                false,
+                undefined,
+                'No playable audio found in the selected clips'
+              );
+              return;
+            }
+            const form = new FormData();
+            form.append('file', wav);
+            form.append('mode', mode);
+            const res = await fetch('/api/transcribe', {
+              method: 'POST',
+              body: form,
+            });
+            if (!res.ok) {
+              const errData = (await res.json().catch(() => ({}))) as {
+                error?: string;
+              };
+              await postResult(
+                id,
+                false,
+                undefined,
+                errData.error || `Transcription error (${res.status})`
+              );
+              return;
+            }
+            const data = (await res.json()) as {
+              segments?: unknown[];
+              device?: string;
+              model?: string;
+            };
+            await postResult(id, true, {
+              mode,
+              segmentCount: data.segments?.length ?? 0,
+              segments: data.segments ?? [],
+              device: data.device,
+            });
+            return;
+          }
+
+          case 'create_compound_clip': {
+            if (Array.isArray(params.clipIds) && params.clipIds.length > 0) {
+              editor.setSelectedClipIds(params.clipIds.map(String));
+            }
+            const ok = editor.createCompoundClip();
+            if (!ok) {
+              await postResult(
+                id,
+                false,
+                undefined,
+                'Could not create compound clip (select 1+ non-compound clips)'
+              );
+              return;
+            }
+            await postResult(id, true, { created: true });
+            return;
+          }
+
+          case 'uncompound_clip': {
+            const clipId = params.clipId ? String(params.clipId) : undefined;
+            const ok = editor.uncompoundClip(clipId);
+            if (!ok) {
+              await postResult(
+                id,
+                false,
+                undefined,
+                'Target clip is not a compound clip'
+              );
+              return;
+            }
+            await postResult(id, true, { uncompounded: true });
+            return;
+          }
+
+          case 'render_timeline': {
+            if (!opts.onRenderTimeline) {
+              await postResult(id, false, undefined, 'Render handler unavailable');
+              return;
+            }
+            const scope = params.scope === 'selected' ? 'selected' : 'timeline';
+            const clipId = params.clipId ? String(params.clipId) : undefined;
+            await opts.onRenderTimeline(scope, clipId);
+            await postResult(id, true, { rendered: true, scope, clipId });
+            return;
+          }
+
+          case 'trim_clip': {
+            const clipId = String(params.clipId ?? '');
+            const target = editor.clips.find((c) => c.id === clipId);
+            if (!target) {
+              await postResult(id, false, undefined, `Clip not found: ${clipId}`);
+              return;
+            }
+            const speed = target.trackType === 'video' ? target.speed : 1;
+            const isBounded =
+              target.trackType === 'audio' ||
+              (target.trackType === 'video' && target.mediaType === 'video');
+            const origStart = target.startTime;
+            const origEnd = target.startTime + target.duration;
+
+            let nextStart =
+              typeof params.newStartTime === 'number'
+                ? Math.max(0, params.newStartTime)
+                : typeof params.trimStartDelta === 'number'
+                  ? origStart + params.trimStartDelta
+                  : origStart;
+            if (isBounded) {
+              const minStart = origStart - target.sourceStart / speed;
+              nextStart = Math.max(0, minStart, nextStart);
+            }
+
+            let nextEnd =
+              typeof params.newDuration === 'number'
+                ? nextStart + Math.max(MIN_CLIP_DURATION, params.newDuration)
+                : typeof params.trimEndDelta === 'number'
+                  ? origEnd + params.trimEndDelta
+                  : origEnd;
+            if (isBounded) {
+              const startDelta = nextStart - origStart;
+              const nextSourceStart = Math.max(
+                0,
+                target.sourceStart + startDelta * speed
+              );
+              const maxEnd =
+                nextStart + (target.sourceDuration - nextSourceStart) / speed;
+              nextEnd = Math.min(nextEnd, maxEnd);
+            }
+            if (nextEnd - nextStart < MIN_CLIP_DURATION) {
+              await postResult(
+                id,
+                false,
+                undefined,
+                `Resulting clip duration must be at least ${MIN_CLIP_DURATION}s`
+              );
+              return;
+            }
+
+            const startDelta = nextStart - origStart;
+            const endDelta = origEnd - nextEnd;
+            const ripple = Boolean(params.ripple);
+
+            editor.applyEdit((prev) =>
+              prev.map((c) => {
+                if (c.id === clipId) {
+                  return {
+                    ...c,
+                    startTime: nextStart,
+                    duration: nextEnd - nextStart,
+                    sourceStart: isBounded
+                      ? Math.max(0, c.sourceStart + startDelta * speed)
+                      : c.sourceStart,
+                  };
+                }
+                if (
+                  ripple &&
+                  endDelta > 0.01 &&
+                  c.trackType === target.trackType &&
+                  (c.trackIndex ?? 0) === (target.trackIndex ?? 0) &&
+                  c.startTime >= origEnd - 0.001
+                ) {
+                  return {
+                    ...c,
+                    startTime: Math.max(0, c.startTime - endDelta),
+                  };
+                }
+                return c;
+              })
+            );
+            await postResult(id, true, {
+              clipId,
+              startTime: nextStart,
+              duration: nextEnd - nextStart,
+              ripple,
+            });
+            return;
+          }
+
+          case 'cut_clip_range': {
+            const clipId = String(params.clipId ?? '');
+            const rangeStart = Number(params.rangeStart);
+            const rangeEnd = Number(params.rangeEnd);
+            const ripple = params.ripple !== false;
+            const target = editor.clips.find((c) => c.id === clipId);
+            if (!target) {
+              await postResult(id, false, undefined, `Clip not found: ${clipId}`);
+              return;
+            }
+            const clipEnd = target.startTime + target.duration;
+            const cutStart = Math.max(target.startTime, rangeStart);
+            const cutEnd = Math.min(clipEnd, rangeEnd);
+            const cutDur = cutEnd - cutStart;
+            if (!Number.isFinite(cutDur) || cutDur <= 0.02) {
+              await postResult(
+                id,
+                false,
+                undefined,
+                `Invalid cut range [${rangeStart}, ${rangeEnd}] for clip [${target.startTime}, ${clipEnd}]`
+              );
+              return;
+            }
+
+            const speed = target.trackType === 'video' ? target.speed : 1;
+            const leftDur = cutStart - target.startTime;
+            const rightDur = clipEnd - cutEnd;
+            const replacements: TimelineClip[] = [];
+
+            if (leftDur >= MIN_CLIP_DURATION) {
+              replacements.push({
+                ...target,
+                duration: leftDur,
+              });
+            }
+            if (rightDur >= MIN_CLIP_DURATION) {
+              const rightStart = ripple
+                ? target.startTime + (leftDur >= MIN_CLIP_DURATION ? leftDur : 0)
+                : cutEnd;
+              replacements.push({
+                ...target,
+                id: leftDur >= MIN_CLIP_DURATION ? uid('clip') : target.id,
+                startTime: rightStart,
+                duration: rightDur,
+                sourceStart:
+                  target.sourceStart + (cutEnd - target.startTime) * speed,
+              });
+            }
+
+            const totalShift = ripple
+              ? target.duration -
+                replacements.reduce((sum, r) => sum + r.duration, 0)
+              : 0;
+
+            editor.applyEdit((prev) =>
+              prev
+                .flatMap((c) => (c.id === clipId ? replacements : [c]))
+                .map((c) => {
+                  if (
+                    ripple &&
+                    totalShift > 0.01 &&
+                    c.trackType === target.trackType &&
+                    (c.trackIndex ?? 0) === (target.trackIndex ?? 0) &&
+                    c.startTime >= clipEnd - 0.001
+                  ) {
+                    return {
+                      ...c,
+                      startTime: Math.max(0, c.startTime - totalShift),
+                    };
+                  }
+                  return c;
+                })
+            );
+            await postResult(id, true, {
+              clipId,
+              cutStart,
+              cutEnd,
+              removedDuration: Number(cutDur.toFixed(2)),
+              remainingClipIds: replacements.map((r) => r.id),
+            });
+            return;
+          }
+
+          case 'move_clip': {
+            const clipId = String(params.clipId ?? '');
+            const target = editor.clips.find((c) => c.id === clipId);
+            if (!target) {
+              await postResult(id, false, undefined, `Clip not found: ${clipId}`);
+              return;
+            }
+            const nextStart =
+              typeof params.startTime === 'number'
+                ? Math.max(0, params.startTime)
+                : target.startTime;
+            const nextTrackIndex =
+              typeof params.trackIndex === 'number'
+                ? Math.max(0, Math.floor(params.trackIndex))
+                : target.trackIndex ?? 0;
+            editor.updateClip(
+              clipId,
+              { startTime: nextStart, trackIndex: nextTrackIndex },
+              true
+            );
+            await postResult(id, true, {
+              clipId,
+              startTime: nextStart,
+              trackIndex: nextTrackIndex,
+            });
+            return;
+          }
+
+          case 'duplicate_clips': {
+            if (Array.isArray(params.clipIds) && params.clipIds.length > 0) {
+              editor.setSelectedClipIds(params.clipIds.map(String));
+            }
+            const ok = editor.duplicateSelectedClips();
+            if (!ok) {
+              await postResult(id, false, undefined, 'No clips selected to duplicate');
+              return;
+            }
+            await postResult(id, true, { duplicated: true });
+            return;
+          }
+
+          case 'get_graphic_clip_details': {
+            const clipId = String(params.clipId ?? '');
+            const target = editor.clips.find(
+              (c): c is GraphicClip =>
+                c.id === clipId && c.trackType === 'graphics'
+            );
+            if (!target) {
+              await postResult(id, false, undefined, `Graphic clip not found: ${clipId}`);
+              return;
+            }
+            await postResult(id, true, {
+              id: target.id,
+              name: target.name,
+              templateId: target.templateId,
+              startTime: target.startTime,
+              duration: target.duration,
+              trackIndex: target.trackIndex ?? 0,
+              layers: target.layers,
+              visual: target.visual,
+              transform: target.transform,
+              animation: target.animation,
+              specific: target.specific,
+              sfx: target.sfx ?? null,
+            });
+            return;
+          }
+
+          case 'update_graphic_layer': {
+            const clipId = String(params.clipId ?? '');
+            const target = editor.clips.find(
+              (c): c is GraphicClip =>
+                c.id === clipId && c.trackType === 'graphics'
+            );
+            if (!target) {
+              await postResult(id, false, undefined, `Graphic clip not found: ${clipId}`);
+              return;
+            }
+            const layerId = params.layerId ? String(params.layerId) : null;
+            const layerIndex =
+              typeof params.layerIndex === 'number' ? params.layerIndex : null;
+            const idx =
+              layerId !== null
+                ? target.layers.findIndex((l) => l.id === layerId)
+                : layerIndex !== null
+                  ? layerIndex
+                  : 0;
+            if (idx < 0 || idx >= target.layers.length) {
+              await postResult(id, false, undefined, 'Graphic layer not found');
+              return;
+            }
+            const patch =
+              params.patch && typeof params.patch === 'object'
+                ? (params.patch as Partial<GraphicClip['layers'][number]>)
+                : {};
+            const nextLayers = target.layers.map((l, i) =>
+              i === idx ? { ...l, ...patch } : l
+            );
+            editor.updateClip(clipId, { layers: nextLayers }, true);
+            await postResult(id, true, { clipId, layer: nextLayers[idx] });
+            return;
+          }
+
+          case 'manage_graphic_layer': {
+            const clipId = String(params.clipId ?? '');
+            const target = editor.clips.find(
+              (c): c is GraphicClip =>
+                c.id === clipId && c.trackType === 'graphics'
+            );
+            if (!target) {
+              await postResult(id, false, undefined, `Graphic clip not found: ${clipId}`);
+              return;
+            }
+            const actionName = String(params.action ?? 'add');
+            const layerId = params.layerId ? String(params.layerId) : '';
+            let nextLayers = [...target.layers];
+
+            if (actionName === 'add') {
+              const lType = (params.type ? String(params.type) : 'text') as GraphicClip['layers'][number]['type'];
+              const newLayer: GraphicClip['layers'][number] = {
+                id: uid('layer'),
+                name: String(params.name ?? `New ${lType} layer`),
+                type: lType,
+                visible: true,
+                text: lType === 'text' ? String(params.text ?? 'New Text') : undefined,
+                fontFamily: 'Segoe UI',
+                fontWeight: 700,
+                fontSize: 32,
+                color: String(params.color ?? '#ffffff'),
+                x: typeof params.x === 'number' ? params.x : 0,
+                y: typeof params.y === 'number' ? params.y : 0,
+              };
+              nextLayers.push(newLayer);
+            } else if (actionName === 'remove') {
+              if (nextLayers.length <= 1) {
+                await postResult(id, false, undefined, 'Cannot remove the last layer');
+                return;
+              }
+              nextLayers = nextLayers.filter((l) => l.id !== layerId);
+            } else if (actionName === 'move_up' || actionName === 'move_down') {
+              const idx = nextLayers.findIndex((l) => l.id === layerId);
+              if (idx >= 0) {
+                const swapIdx = actionName === 'move_up' ? idx - 1 : idx + 1;
+                if (swapIdx >= 0 && swapIdx < nextLayers.length) {
+                  const tmp = nextLayers[idx];
+                  nextLayers[idx] = nextLayers[swapIdx];
+                  nextLayers[swapIdx] = tmp;
+                }
+              }
+            }
+            editor.updateClip(clipId, { layers: nextLayers }, true);
+            await postResult(id, true, { clipId, layers: nextLayers });
+            return;
+          }
+
+          case 'update_graphic_visual': {
+            const clipId = String(params.clipId ?? '');
+            const target = editor.clips.find(
+              (c): c is GraphicClip =>
+                c.id === clipId && c.trackType === 'graphics'
+            );
+            if (!target) {
+              await postResult(id, false, undefined, `Graphic clip not found: ${clipId}`);
+              return;
+            }
+            const visual = {
+              ...target.visual,
+              ...(params.visual && typeof params.visual === 'object'
+                ? (params.visual as Partial<GraphicClip['visual']>)
+                : {}),
+            };
+            editor.updateClip(clipId, { visual }, true);
+            await postResult(id, true, { clipId, visual });
+            return;
+          }
+
+          case 'update_graphic_transform': {
+            const clipId = String(params.clipId ?? '');
+            const target = editor.clips.find(
+              (c): c is GraphicClip =>
+                c.id === clipId && c.trackType === 'graphics'
+            );
+            if (!target) {
+              await postResult(id, false, undefined, `Graphic clip not found: ${clipId}`);
+              return;
+            }
+            const transform = {
+              ...target.transform,
+              ...(params.transform && typeof params.transform === 'object'
+                ? (params.transform as Partial<GraphicClip['transform']>)
+                : {}),
+            };
+            editor.updateClip(clipId, { transform }, true);
+            await postResult(id, true, { clipId, transform });
+            return;
+          }
+
+          case 'update_graphic_animation': {
+            const clipId = String(params.clipId ?? '');
+            const target = editor.clips.find(
+              (c): c is GraphicClip =>
+                c.id === clipId && c.trackType === 'graphics'
+            );
+            if (!target) {
+              await postResult(id, false, undefined, `Graphic clip not found: ${clipId}`);
+              return;
+            }
+            const animation = {
+              ...target.animation,
+              ...(params.animation && typeof params.animation === 'object'
+                ? (params.animation as Partial<GraphicClip['animation']>)
+                : {}),
+            };
+            editor.updateClip(clipId, { animation }, true);
+            await postResult(id, true, { clipId, animation });
+            return;
+          }
+
+          case 'update_graphic_specific': {
+            const clipId = String(params.clipId ?? '');
+            const target = editor.clips.find(
+              (c): c is GraphicClip =>
+                c.id === clipId && c.trackType === 'graphics'
+            );
+            if (!target) {
+              await postResult(id, false, undefined, `Graphic clip not found: ${clipId}`);
+              return;
+            }
+            const specific = {
+              ...target.specific,
+              ...(params.specific && typeof params.specific === 'object'
+                ? (params.specific as Partial<GraphicClip['specific']>)
+                : {}),
+            };
+            editor.updateClip(clipId, { specific }, true);
+            await postResult(id, true, { clipId, specific });
+            return;
+          }
+
+          case 'update_graphic_sfx': {
+            const clipId = String(params.clipId ?? '');
+            const target = editor.clips.find(
+              (c): c is GraphicClip =>
+                c.id === clipId && c.trackType === 'graphics'
+            );
+            if (!target) {
+              await postResult(id, false, undefined, `Graphic clip not found: ${clipId}`);
+              return;
+            }
+            const sfx = {
+              enabled: true,
+              sfxFile: 'pop.mp3',
+              volume: 0.85,
+              triggerMode: 'on-start' as const,
+              ...(target.sfx ?? {}),
+              ...(params.sfx && typeof params.sfx === 'object'
+                ? (params.sfx as Partial<NonNullable<GraphicClip['sfx']>>)
+                : {}),
+            };
+            editor.updateClip(clipId, { sfx }, true);
+            await postResult(id, true, { clipId, sfx });
+            return;
+          }
+
+          case 'update_video_clip_properties':
+          case 'update_audio_clip_properties':
+          case 'update_text_clip_properties': {
+            const clipId = String(params.clipId ?? '');
+            const target = editor.clips.find((c) => c.id === clipId);
+            if (!target) {
+              await postResult(id, false, undefined, `Clip not found: ${clipId}`);
+              return;
+            }
+            const props =
+              params.properties && typeof params.properties === 'object'
+                ? (params.properties as Partial<TimelineClip>)
+                : {};
+            editor.updateClip(clipId, props, true);
+            await postResult(id, true, { clipId, properties: props });
+            return;
+          }
+
+          case 'find_transcript_matches': {
+            const queries = Array.isArray(params.queries)
+              ? params.queries.map((q) => String(q).trim().toLowerCase()).filter(Boolean)
+              : [];
+            const includeFillers = Boolean(params.includeFillers);
+            const fillers = ['um', 'uh', 'umm', 'uhh', 'hmm', 'you know', 'basically', 'literally'];
+            const searchTerms = Array.from(
+              new Set([...queries, ...(includeFillers ? fillers : [])])
+            );
+            if (searchTerms.length === 0) {
+              await postResult(id, false, undefined, 'Provide queries or set includeFillers: true');
+              return;
+            }
+
+            let segments = Array.isArray(params.segments)
+              ? (params.segments as Array<{ start: number; end: number; text: string; words?: Array<{ word: string; start: number; end: number }> }>)
+              : null;
+
+            if (!segments) {
+              const mode = params.mode === 'english' ? 'english' : 'hinglish';
+              const wav = await renderTimelineAudioToWav(editor.clips, editor.mediaAssets);
+              if (!wav) {
+                await postResult(id, false, undefined, 'No playable audio on timeline');
+                return;
+              }
+              const form = new FormData();
+              form.append('file', wav);
+              form.append('mode', mode);
+              const res = await fetch('/api/transcribe', { method: 'POST', body: form });
+              if (!res.ok) {
+                await postResult(id, false, undefined, `Transcription error (${res.status})`);
+                return;
+              }
+              const data = (await res.json()) as {
+                segments?: Array<{ start: number; end: number; text: string; words?: Array<{ word: string; start: number; end: number }> }>;
+              };
+              segments = data.segments ?? [];
+            }
+
+            const matches: Array<{
+              start: number;
+              end: number;
+              text: string;
+              matchedQuery: string;
+              clipIds: string[];
+            }> = [];
+
+            for (const seg of segments) {
+              const words = seg.words ?? [];
+              if (words.length > 0) {
+                for (const w of words) {
+                  const cleanWord = w.word.toLowerCase().replace(/[^a-z0-9\s]/g, '').trim();
+                  const hit = searchTerms.find((term) => cleanWord === term);
+                  if (hit) {
+                    const clipIds = editor.clips
+                      .filter((c) => c.startTime < w.end && c.startTime + c.duration > w.start)
+                      .map((c) => c.id);
+                    matches.push({
+                      start: w.start,
+                      end: w.end,
+                      text: w.word,
+                      matchedQuery: hit,
+                      clipIds,
+                    });
+                  }
+                }
+              } else {
+                const lower = seg.text.toLowerCase();
+                const hit = searchTerms.find((term) => lower.includes(term));
+                if (hit) {
+                  const clipIds = editor.clips
+                    .filter((c) => c.startTime < seg.end && c.startTime + c.duration > seg.start)
+                    .map((c) => c.id);
+                  matches.push({
+                    start: seg.start,
+                    end: seg.end,
+                    text: seg.text,
+                    matchedQuery: hit,
+                    clipIds,
+                  });
+                }
+              }
+            }
+
+            await postResult(id, true, { matchCount: matches.length, matches });
+            return;
+          }
+
+          case 'cut_transcript_ranges': {
+            const rawRanges = Array.isArray(params.ranges)
+              ? (params.ranges as Array<{ start: number; end: number }>)
+              : [];
+            const ranges = rawRanges
+              .filter((r) => Number.isFinite(r.start) && Number.isFinite(r.end) && r.end > r.start + 0.02)
+              .sort((a, b) => b.start - a.start);
+            if (ranges.length === 0) {
+              await postResult(id, false, undefined, 'No valid { start, end } ranges provided');
+              return;
+            }
+            const ripple = params.ripple !== false;
+            const targetTypes = new Set<TrackType>(
+              Array.isArray(params.trackTypes) && params.trackTypes.length > 0
+                ? (params.trackTypes as TrackType[])
+                : ['video', 'audio']
+            );
+
+            let working = [...editor.clips];
+            let cutsApplied = 0;
+
+            for (const range of ranges) {
+              const cutDur = range.end - range.start;
+              const nextList: TimelineClip[] = [];
+              for (const c of working) {
+                if (!targetTypes.has(c.trackType)) {
+                  if (ripple && c.startTime >= range.end - 0.001) {
+                    nextList.push({ ...c, startTime: Math.max(0, c.startTime - cutDur) });
+                  } else {
+                    nextList.push(c);
+                  }
+                  continue;
+                }
+                const cEnd = c.startTime + c.duration;
+                if (cEnd <= range.start + 0.01) {
+                  nextList.push(c);
+                  continue;
+                }
+                if (c.startTime >= range.end - 0.01) {
+                  nextList.push(
+                    ripple ? { ...c, startTime: Math.max(0, c.startTime - cutDur) } : c
+                  );
+                  continue;
+                }
+
+                // Overlapping clip
+                const cutStart = Math.max(c.startTime, range.start);
+                const cutEnd = Math.min(cEnd, range.end);
+                const leftDur = cutStart - c.startTime;
+                const rightDur = cEnd - cutEnd;
+                const speed = c.trackType === 'video' ? c.speed : 1;
+
+                if (leftDur >= MIN_CLIP_DURATION) {
+                  nextList.push({ ...c, duration: leftDur });
+                }
+                if (rightDur >= MIN_CLIP_DURATION) {
+                  const rightStart = ripple
+                    ? cutStart - (cutStart - c.startTime < MIN_CLIP_DURATION ? cutStart - c.startTime : 0)
+                    : cutEnd;
+                  nextList.push({
+                    ...c,
+                    id: leftDur >= MIN_CLIP_DURATION ? uid('clip') : c.id,
+                    startTime: Math.max(0, rightStart),
+                    duration: rightDur,
+                    sourceStart: c.sourceStart + (cutEnd - c.startTime) * speed,
+                  });
+                }
+                cutsApplied += 1;
+              }
+              working = nextList;
+            }
+
+            editor.applyEdit(() => working);
+            await postResult(id, true, {
+              rangesProcessed: ranges.length,
+              cutsApplied,
+              resultingClipCount: working.length,
+            });
+            return;
+          }
+
+          case 'keep_only_transcript_ranges':
+          case 'reorder_transcript_ranges': {
+            const rawRanges = Array.isArray(params.ranges)
+              ? (params.ranges as Array<{ start: number; end: number }>)
+              : [];
+            const orderedRanges =
+              action === 'keep_only_transcript_ranges'
+                ? [...rawRanges]
+                    .filter((r) => Number.isFinite(r.start) && Number.isFinite(r.end) && r.end > r.start + 0.05)
+                    .sort((a, b) => a.start - b.start)
+                : rawRanges.filter(
+                    (r) => Number.isFinite(r.start) && Number.isFinite(r.end) && r.end > r.start + 0.05
+                  );
+
+            if (orderedRanges.length === 0) {
+              await postResult(id, false, undefined, 'No valid { start, end } ranges provided');
+              return;
+            }
+
+            const targetTypes = new Set<TrackType>(
+              Array.isArray(params.trackTypes) && params.trackTypes.length > 0
+                ? (params.trackTypes as TrackType[])
+                : ['video', 'audio']
+            );
+
+            const untouched = editor.clips.filter((c) => !targetTypes.has(c.trackType));
+            const sourceClips = editor.clips.filter((c) => targetTypes.has(c.trackType));
+            const assembled: TimelineClip[] = [];
+            let cursor = 0;
+
+            for (const range of orderedRanges) {
+              const rangeDur = range.end - range.start;
+              for (const c of sourceClips) {
+                const cEnd = c.startTime + c.duration;
+                const ovStart = Math.max(c.startTime, range.start);
+                const ovEnd = Math.min(cEnd, range.end);
+                const ovDur = ovEnd - ovStart;
+                if (ovDur < MIN_CLIP_DURATION) continue;
+
+                const speed = c.trackType === 'video' ? c.speed : 1;
+                assembled.push({
+                  ...c,
+                  id: uid('clip'),
+                  startTime: cursor + (ovStart - range.start),
+                  duration: ovDur,
+                  sourceStart: c.sourceStart + (ovStart - c.startTime) * speed,
+                });
+              }
+              cursor += rangeDur;
+            }
+
+            if (assembled.length === 0) {
+              await postResult(id, false, undefined, 'No clips overlapped the specified ranges');
+              return;
+            }
+
+            const nextClips = [...untouched, ...assembled];
+            editor.applyEdit(() => nextClips);
+            await postResult(id, true, {
+              rangesCount: orderedRanges.length,
+              createdClips: assembled.length,
+              newDuration: Number(cursor.toFixed(2)),
+            });
+            return;
+          }
+
+          case 'list_visual_clips': {
+            const mediaTypeFilter = params.mediaType ? String(params.mediaType) : null;
+            const assetMap = new Map(editor.mediaAssets.map((a) => [a.id, a]));
+            const visuals = editor.clips
+              .filter((c): c is VideoClip => c.trackType === 'video')
+              .map((c) => {
+                const asset = assetMap.get(c.mediaId);
+                const isGif = Boolean(
+                  asset &&
+                    (asset.mimeType === 'image/gif' ||
+                      asset.name.toLowerCase().endsWith('.gif'))
+                );
+                const kind = isGif ? 'gif' : c.mediaType;
+                return {
+                  id: c.id,
+                  name: c.name,
+                  mediaId: c.mediaId,
+                  mediaType: c.mediaType,
+                  kind,
+                  isGif,
+                  startTime: c.startTime,
+                  duration: c.duration,
+                  trackIndex: c.trackIndex ?? 0,
+                  x: c.x,
+                  y: c.y,
+                  scale: c.scale,
+                  rotate: c.rotate,
+                  cropTop: c.cropTop,
+                  cropRight: c.cropRight,
+                  cropBottom: c.cropBottom,
+                  cropLeft: c.cropLeft,
+                  speed: c.speed,
+                  volume: c.volume,
+                  brightness: c.brightness,
+                  contrast: c.contrast,
+                };
+              })
+              .filter((v) => (!mediaTypeFilter ? true : v.kind === mediaTypeFilter));
+            await postResult(id, true, { count: visuals.length, clips: visuals });
+            return;
+          }
+
+          case 'transform_visual_clip': {
+            const clipId = String(params.clipId ?? '');
+            const target = editor.clips.find(
+              (c): c is VideoClip => c.id === clipId && c.trackType === 'video'
+            );
+            if (!target) {
+              await postResult(id, false, undefined, `Visual clip not found: ${clipId}`);
+              return;
+            }
+            const patch: Partial<VideoClip> = params.reset
+              ? {
+                  x: 0,
+                  y: 0,
+                  scale: 1,
+                  rotate: 0,
+                  cropTop: 0,
+                  cropRight: 0,
+                  cropBottom: 0,
+                  cropLeft: 0,
+                }
+              : {
+                  ...(typeof params.x === 'number' ? { x: params.x } : {}),
+                  ...(typeof params.y === 'number' ? { y: params.y } : {}),
+                  ...(typeof params.scale === 'number' ? { scale: params.scale } : {}),
+                  ...(typeof params.rotate === 'number' ? { rotate: params.rotate } : {}),
+                  ...(typeof params.cropTop === 'number' ? { cropTop: params.cropTop } : {}),
+                  ...(typeof params.cropRight === 'number' ? { cropRight: params.cropRight } : {}),
+                  ...(typeof params.cropBottom === 'number' ? { cropBottom: params.cropBottom } : {}),
+                  ...(typeof params.cropLeft === 'number' ? { cropLeft: params.cropLeft } : {}),
+                };
+            editor.updateClip(clipId, patch, true);
+            await postResult(id, true, { clipId, patch });
+            return;
+          }
+
+          case 'adjust_visual_color': {
+            const clipId = String(params.clipId ?? '');
+            const target = editor.clips.find(
+              (c): c is VideoClip => c.id === clipId && c.trackType === 'video'
+            );
+            if (!target) {
+              await postResult(id, false, undefined, `Visual clip not found: ${clipId}`);
+              return;
+            }
+            const patch: Partial<VideoClip> = {
+              ...(typeof params.brightness === 'number'
+                ? { brightness: Math.max(0.2, Math.min(2, params.brightness)) }
+                : {}),
+              ...(typeof params.contrast === 'number'
+                ? { contrast: Math.max(0.2, Math.min(2, params.contrast)) }
+                : {}),
+            };
+            editor.updateClip(clipId, patch, true);
+            await postResult(id, true, { clipId, patch });
+            return;
+          }
+
+          case 'set_video_speed_and_audio': {
+            const clipId = String(params.clipId ?? '');
+            const target = editor.clips.find(
+              (c): c is VideoClip => c.id === clipId && c.trackType === 'video'
+            );
+            if (!target) {
+              await postResult(id, false, undefined, `Video clip not found: ${clipId}`);
+              return;
+            }
+            const allowedSpeeds = [0.5, 1, 1.5, 2] as const;
+            const nextSpeed =
+              typeof params.speed === 'number' &&
+              (allowedSpeeds as readonly number[]).includes(params.speed)
+                ? (params.speed as VideoClip['speed'])
+                : target.speed;
+            const nextVol =
+              typeof params.volume === 'number'
+                ? Math.max(0, Math.min(2, params.volume))
+                : target.volume;
+            const newDur =
+              nextSpeed !== target.speed
+                ? Math.max(MIN_CLIP_DURATION, (target.duration * target.speed) / nextSpeed)
+                : target.duration;
+            editor.updateClip(
+              clipId,
+              { speed: nextSpeed, volume: nextVol, duration: newDur },
+              true
+            );
+            await postResult(id, true, {
+              clipId,
+              speed: nextSpeed,
+              volume: nextVol,
+              duration: newDur,
+            });
+            return;
+          }
+
+          case 'add_overlay_media': {
+            let asset = params.mediaId
+              ? editor.mediaAssets.find((a) => a.id === String(params.mediaId))
+              : undefined;
+            if (!asset && params.fileName) {
+              const all = await fetchCustomAssets();
+              const q = String(params.fileName);
+              const pool = [...all.gifs, ...all.media];
+              const found = pool.find(
+                (a) =>
+                  a.fileName === q ||
+                  a.name.toLowerCase() === q.toLowerCase() ||
+                  a.id === q
+              );
+              if (found) {
+                const file = await fetchCustomAssetAsFile(found);
+                const created = await editor.addMediaFiles([file]);
+                asset = created[0];
+              }
+            }
+            if (!asset || asset.type === 'audio') {
+              await postResult(
+                id,
+                false,
+                undefined,
+                'Visual media asset (gif, image, or video) not found'
+              );
+              return;
+            }
+            const startTime =
+              typeof params.startTime === 'number' ? Math.max(0, params.startTime) : editor.playhead;
+            const trackIndex =
+              typeof params.trackIndex === 'number' ? Math.max(1, Math.floor(params.trackIndex)) : 1;
+            const duration =
+              typeof params.duration === 'number'
+                ? Math.max(MIN_CLIP_DURATION, params.duration)
+                : asset.type === 'image'
+                  ? 4
+                  : asset.duration;
+            const newClip: VideoClip = {
+              id: uid('clip'),
+              trackType: 'video',
+              trackIndex,
+              mediaId: asset.id,
+              mediaType: asset.type,
+              name: asset.name,
+              startTime,
+              duration,
+              sourceStart: 0,
+              sourceDuration: asset.type === 'image' ? 600 : asset.duration,
+              scale: typeof params.scale === 'number' ? params.scale : 0.45,
+              x: typeof params.x === 'number' ? params.x : 0,
+              y: typeof params.y === 'number' ? params.y : 0,
+              cropTop: 0,
+              cropRight: 0,
+              cropBottom: 0,
+              cropLeft: 0,
+              rotate: typeof params.rotate === 'number' ? params.rotate : 0,
+              volume: 1,
+              speed: 1,
+              brightness: 1,
+              contrast: 1,
+            };
+            editor.addTrack('video');
+            editor.applyEdit((prev) => [...prev, newClip]);
+            editor.setSelectedClipId(newClip.id);
+            await postResult(id, true, {
+              clipId: newClip.id,
+              name: newClip.name,
+              mediaType: newClip.mediaType,
+              startTime,
+              duration,
+              trackIndex,
+            });
             return;
           }
 

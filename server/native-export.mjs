@@ -125,13 +125,34 @@ function readJsonBody(req) {
   });
 }
 
-function readRawBody(req) {
-  return new Promise((resolve, reject) => {
-    const chunks = [];
-    req.on('data', (c) => chunks.push(c));
-    req.on('end', () => resolve(Buffer.concat(chunks)));
-    req.on('error', reject);
-  });
+
+
+const audioProbeCache = new Map();
+
+async function hasAudioStream(filePath) {
+  if (audioProbeCache.has(filePath)) return audioProbeCache.get(filePath);
+  try {
+    const { stdout } = await execFileAsync(
+      'ffprobe',
+      [
+        '-v',
+        'error',
+        '-select_streams',
+        'a',
+        '-show_entries',
+        'stream=index',
+        '-of',
+        'csv=p=0',
+        filePath,
+      ],
+      { timeout: 4000 }
+    );
+    const has = stdout.trim().length > 0;
+    audioProbeCache.set(filePath, has);
+    return has;
+  } catch {
+    return false;
+  }
 }
 
 function getAssetFilePath(assetId) {
@@ -219,8 +240,13 @@ export function attachNativeExportMiddleware(middlewares) {
       const safeId = path.basename(assetId || 'asset');
       const ext = extRaw ? `.${path.basename(extRaw).replace(/[^a-z0-9]/gi, '')}` : '.mp4';
       const target = path.join(ASSETS_DIR, `${safeId}${ext}`);
-      const buf = await readRawBody(req);
-      fs.writeFileSync(target, buf);
+      await new Promise((resolve, reject) => {
+        const ws = fs.createWriteStream(target);
+        req.pipe(ws);
+        ws.on('finish', resolve);
+        ws.on('error', reject);
+        req.on('error', reject);
+      });
       res.setHeader('Content-Type', 'application/json');
       res.end(JSON.stringify({ ok: true, assetId: safeId }));
     } catch (err) {
@@ -289,7 +315,12 @@ export function attachNativeExportMiddleware(middlewares) {
         const idx = inputIdx++;
         const speed = vc.speed || 1;
         if (vc.mediaType === 'image') {
-          inputs.push('-loop', '1', '-t', String(vc.duration), '-i', assetPath);
+          const isGif = assetPath.toLowerCase().endsWith('.gif');
+          if (isGif) {
+            inputs.push('-ignore_loop', '0', '-t', String(vc.duration), '-i', assetPath);
+          } else {
+            inputs.push('-loop', '1', '-t', String(vc.duration), '-i', assetPath);
+          }
         } else {
           inputs.push(
             '-ss',
@@ -335,7 +366,7 @@ export function attachNativeExportMiddleware(middlewares) {
         );
         currentVideoLabel = nextLabel;
 
-        if (vc.mediaType === 'video' && (vc.volume ?? 1) > 0) {
+        if (vc.mediaType === 'video' && (vc.volume ?? 1) > 0 && (await hasAudioStream(assetPath))) {
           const aLabel = `va_${i}`;
           const delayMs = Math.max(0, Math.round(vc.startTime * 1000));
           const vol = vc.volume ?? 1;
@@ -450,19 +481,40 @@ export function attachNativeExportMiddleware(middlewares) {
       const proc = spawn('ffmpeg', ffmpegArgs, { windowsHide: true });
       let stderrTail = '';
 
+      proc.on('error', (err) => {
+        job.status = 'error';
+        job.error = err.message || 'Failed to spawn FFmpeg';
+      });
+
       if (overlayRenderer.hasAny && proc.stdin) {
+        let pipeClosed = false;
+        proc.stdin.on('error', () => {
+          pipeClosed = true;
+        });
         const totalFrames = Math.max(1, Math.ceil(duration * fps));
         (async () => {
           try {
             for (let f = 0; f < totalFrames; f++) {
-              if (proc.killed) break;
+              if (proc.killed || pipeClosed || proc.stdin.destroyed) break;
               const rgba = overlayRenderer.renderFrameRgba(f / fps);
               const ok = proc.stdin.write(rgba);
               if (!ok) {
-                await new Promise((resolve) => proc.stdin.once('drain', resolve));
+                await new Promise((resolve) => {
+                  const done = () => {
+                    proc.stdin.removeListener('drain', done);
+                    proc.stdin.removeListener('error', done);
+                    proc.removeListener('close', done);
+                    resolve();
+                  };
+                  proc.stdin.once('drain', done);
+                  proc.stdin.once('error', done);
+                  proc.once('close', done);
+                });
               }
             }
-            proc.stdin.end();
+            if (!pipeClosed && !proc.stdin.destroyed) {
+              proc.stdin.end();
+            }
           } catch {
             // Ignore pipe close if FFmpeg exited early
           }

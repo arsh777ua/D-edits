@@ -21,7 +21,7 @@ import {
   playOneShotSfx,
 } from '../utils/sfx';
 import { clamp, formatTimecode } from '../utils/time';
-import { computeAudioClipGain, findActiveClipsAtTime } from '../utils/timeline';
+import { computeAudioClipGain, findActiveClipsAtTime, flattenCompoundClips } from '../utils/timeline';
 
 interface PreviewPlayerProps {
   clips: TimelineClip[];
@@ -30,6 +30,7 @@ interface PreviewPlayerProps {
   playhead: number;
   projectDuration: number;
   isPlaying: boolean;
+  renderedTimelineUrl?: string | null;
   selectedClipId: string | null;
   onSelectClip: (id: string | null) => void;
   onTogglePlay: () => void;
@@ -359,6 +360,7 @@ export function PreviewPlayer({
   playhead,
   projectDuration,
   isPlaying,
+  renderedTimelineUrl,
   selectedClipId,
   onSelectClip,
   onTogglePlay,
@@ -368,7 +370,24 @@ export function PreviewPlayer({
 }: PreviewPlayerProps) {
   const viewportRef = useRef<HTMLDivElement>(null);
   const stageRef = useRef<HTMLDivElement>(null);
+  const renderedVideoRef = useRef<HTMLVideoElement>(null);
   const [viewportSize, setViewportSize] = useState({ width: 640, height: 360 });
+
+  useEffect(() => {
+    const vid = renderedVideoRef.current;
+    if (!vid || !renderedTimelineUrl) return;
+    if (vid.readyState >= 1 && !vid.seeking) {
+      const drift = Math.abs(vid.currentTime - playhead);
+      if (isPlaying ? drift > 0.45 : drift > 0.02) {
+        vid.currentTime = Math.max(0, playhead);
+      }
+    }
+    if (isPlaying && vid.paused && vid.readyState >= 2) {
+      vid.play().catch(() => {});
+    } else if (!isPlaying && !vid.paused) {
+      vid.pause();
+    }
+  }, [renderedTimelineUrl, playhead, isPlaying]);
   const [previewQuality, setPreviewQuality] = useState<number>(() => {
     try {
       const saved = Number(localStorage.getItem('dedits_preview_quality'));
@@ -384,24 +403,26 @@ export function PreviewPlayer({
     return map;
   }, [mediaAssets]);
 
+  const effectiveClips = useMemo(() => flattenCompoundClips(clips), [clips]);
+
   const activeVideoClips = useMemo(
-    () => findActiveClipsAtTime<VideoClip>(clips, 'video', playhead),
-    [clips, playhead]
+    () => findActiveClipsAtTime<VideoClip>(effectiveClips, 'video', playhead),
+    [effectiveClips, playhead]
   );
   const activeAudioClips = useMemo(
-    () => findActiveClipsAtTime<AudioClip>(clips, 'audio', playhead),
-    [clips, playhead]
+    () => findActiveClipsAtTime<AudioClip>(effectiveClips, 'audio', playhead),
+    [effectiveClips, playhead]
   );
   const activeTextClips = useMemo(
     () => [
-      ...findActiveClipsAtTime<TextClip>(clips, 'text', playhead),
-      ...findActiveClipsAtTime<TextClip>(clips, 'captions', playhead),
+      ...findActiveClipsAtTime<TextClip>(effectiveClips, 'text', playhead),
+      ...findActiveClipsAtTime<TextClip>(effectiveClips, 'captions', playhead),
     ],
-    [clips, playhead]
+    [effectiveClips, playhead]
   );
   const activeGraphicClips = useMemo(
-    () => findActiveClipsAtTime<GraphicClip>(clips, 'graphics', playhead),
-    [clips, playhead]
+    () => findActiveClipsAtTime<GraphicClip>(effectiveClips, 'graphics', playhead),
+    [effectiveClips, playhead]
   );
 
   // Preload & trigger synced SFX for GraphicClips during playback
@@ -411,12 +432,12 @@ export function PreviewPlayer({
   useEffect(() => {
     const ctx = getAudioContext();
     if (!ctx) return;
-    for (const c of clips) {
+    for (const c of effectiveClips) {
       if (c.trackType === 'graphics' && c.sfx?.enabled && c.sfx.sfxFile) {
         void loadSfxAudioBuffer(ctx, c.sfx.sfxFile);
       }
     }
-  }, [clips]);
+  }, [effectiveClips]);
 
   useEffect(() => {
     if (!isPlaying) {
@@ -634,7 +655,20 @@ export function PreviewPlayer({
             ...stageBgStyle,
           }}
         >
-          {activeVideoClips.length > 0 ? (
+          {renderedTimelineUrl ? (
+            <>
+              <video
+                ref={renderedVideoRef}
+                src={renderedTimelineUrl}
+                playsInline
+                preload="auto"
+                className="w-full h-full object-contain pointer-events-none"
+              />
+              <span className="absolute top-2 left-2 px-2 py-0.5 rounded bg-black/70 border border-[#00d4c6]/40 text-[10px] font-mono text-[#00d4c6] pointer-events-none">
+                Pre-rendered
+              </span>
+            </>
+          ) : activeVideoClips.length > 0 ? (
             activeVideoClips.map((vClip) => {
               const asset = assetMap.get(vClip.mediaId);
               if (!asset) return null;
@@ -662,8 +696,9 @@ export function PreviewPlayer({
             </div>
           )}
 
-          {/* Audio Layers */}
-          {activeAudioClips.map((aClip) => {
+          {/* Audio, Graphics & Text Overlay Layers (disabled when playing pre-rendered timeline) */}
+          {!renderedTimelineUrl &&
+            activeAudioClips.map((aClip) => {
             const asset = assetMap.get(aClip.mediaId);
             if (!asset) return null;
             return (
@@ -677,8 +712,8 @@ export function PreviewPlayer({
             );
           })}
 
-          {/* Creative Graphics Overlay Layers */}
-          {activeGraphicClips.map((gClip) => (
+          {!renderedTimelineUrl &&
+            activeGraphicClips.map((gClip) => (
             <GraphicLayer
               key={gClip.id}
               clip={gClip}
@@ -692,8 +727,8 @@ export function PreviewPlayer({
             />
           ))}
 
-          {/* Text & Caption Overlay Layers */}
-          {activeTextClips.map((tClip) => {
+          {!renderedTimelineUrl &&
+            activeTextClips.map((tClip) => {
             const anim = evaluateCaptionAnimation(tClip, playhead);
             const scaledFont = Math.max(10, tClip.fontSize * fontScale);
             const outlineW = (tClip.outlineWidth ?? 0) * fontScale;

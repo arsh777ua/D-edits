@@ -199,6 +199,18 @@ function evaluateClipAnimation(
 // Drawing Helpers
 // ---------------------------------------------------------------------------
 
+function drawRoundedRect(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  r: number
+) {
+  ctx.beginPath();
+  ctx.roundRect(x, y, w, h, Math.max(0, r));
+}
+
 function hexToRgba(hex: string, alpha: number): string {
   const clean = (hex || '#000000').replace('#', '');
   const full =
@@ -240,18 +252,20 @@ function drawFittedMedia(
   dh: number,
   radius = 0
 ) {
-  const srcW =
-    source instanceof HTMLVideoElement
-      ? source.videoWidth || 1280
-      : source instanceof HTMLImageElement
-        ? source.naturalWidth || 1280
-        : source.width || 1280;
-  const srcH =
-    source instanceof HTMLVideoElement
-      ? source.videoHeight || 720
-      : source instanceof HTMLImageElement
-        ? source.naturalHeight || 720
-        : source.height || 720;
+  const isVideo =
+    typeof HTMLVideoElement !== 'undefined' && source instanceof HTMLVideoElement;
+  const isImg =
+    typeof HTMLImageElement !== 'undefined' && source instanceof HTMLImageElement;
+  const srcW = isVideo
+    ? source.videoWidth || 1280
+    : isImg
+      ? source.naturalWidth || 1280
+      : (source as HTMLCanvasElement).width || 1280;
+  const srcH = isVideo
+    ? source.videoHeight || 720
+    : isImg
+      ? source.naturalHeight || 720
+      : (source as HTMLCanvasElement).height || 720;
 
   ctx.save();
   if (radius > 0) {
@@ -1863,6 +1877,620 @@ function drawMovingGridBackdrop(
 
       for (let i = 1; i < textLayers.length; i++) {
         drawTextLayer(ctx, textLayers[i], boxW, boxH, resScale, anim);
+      }
+      break;
+    }
+
+    // -----------------------------------------------------------------------
+    // 28. Chapter Reveal (Full-Screen Animated Chapter Opener)
+    // -----------------------------------------------------------------------
+    case 'chapter-reveal': {
+      drawMovingGridBackdrop(ctx, boxW, boxH, resScale, elapsed, clip);
+
+      const pIn = applyEasing(
+        clamp(elapsed / Math.max(0.2, animation.entranceDuration || 0.55), 0, 1),
+        animation.easing
+      );
+
+      // Animated radial ambient glow & sweeping light streak
+      const glowX = Math.sin(elapsed * 0.8) * boxW * 0.14;
+      const amb = ctx.createRadialGradient(glowX, 0, 10, glowX, 0, boxW * 0.48);
+      amb.addColorStop(0, hexToRgba(visual.primaryColor, 0.22));
+      amb.addColorStop(1, 'rgba(0,0,0,0)');
+      ctx.fillStyle = amb;
+      ctx.fillRect(-boxW / 2, -boxH / 2, boxW, boxH);
+
+      // Expanding center accent bar
+      const barW = boxW * 0.36 * pIn;
+      ctx.save();
+      ctx.fillStyle = visual.primaryColor;
+      ctx.fillRect(-barW / 2, -boxH * 0.09, barW, 3 * resScale);
+      ctx.fillRect(-barW / 2, boxH * 0.09, barW, 3 * resScale);
+      ctx.restore();
+
+      if (textLayers[0]) {
+        ctx.save();
+        ctx.translate(0, (1 - pIn) * -18 * resScale);
+        ctx.globalAlpha *= pIn;
+        drawTextLayer(ctx, textLayers[0], boxW, boxH, resScale, anim);
+        ctx.restore();
+      }
+      if (textLayers[1]) {
+        ctx.save();
+        const s = 0.88 + 0.12 * pIn;
+        ctx.scale(s, s);
+        ctx.globalAlpha *= pIn;
+        drawTextLayer(ctx, textLayers[1], boxW, boxH, resScale, anim);
+        ctx.restore();
+      }
+      if (textLayers[2]) {
+        const subP = applyEasing(clamp((elapsed - 0.18) / 0.45, 0, 1), 'ease-out');
+        ctx.save();
+        ctx.translate(0, (1 - subP) * 16 * resScale);
+        ctx.globalAlpha *= subP;
+        drawTextLayer(ctx, textLayers[2], boxW, boxH, resScale, anim);
+        ctx.restore();
+      }
+      break;
+    }
+
+    // -----------------------------------------------------------------------
+    // 29. Keyword Spotlight (Full-Screen Keyword + Highlight Sweep)
+    // -----------------------------------------------------------------------
+    case 'keyword-callout': {
+      drawMovingGridBackdrop(ctx, boxW, boxH, resScale, elapsed, clip);
+
+      const pIn = applyEasing(
+        clamp(elapsed / Math.max(0.2, animation.entranceDuration || 0.45), 0, 1),
+        animation.easing
+      );
+
+      // Pulsing spotlight orb behind keyword
+      const pulse = 1 + 0.08 * Math.sin(elapsed * 3.2);
+      const orb = ctx.createRadialGradient(0, 0, 8, 0, 0, boxW * 0.36 * pulse);
+      orb.addColorStop(0, hexToRgba(visual.primaryColor, 0.24));
+      orb.addColorStop(0.55, hexToRgba(visual.secondaryColor, 0.1));
+      orb.addColorStop(1, 'rgba(0,0,0,0)');
+      ctx.fillStyle = orb;
+      ctx.fillRect(-boxW / 2, -boxH / 2, boxW, boxH);
+
+      // Top badge pill
+      if (textLayers[0]) {
+        const bx = ((textLayers[0].x ?? 0) / 100) * boxW;
+        const by = ((textLayers[0].y ?? -18) / 100) * boxH;
+        const bw = Math.max(150 * resScale, textLayers[0].text ? textLayers[0].text.length * 12 * resScale : 150 * resScale);
+        const bh = 32 * resScale;
+        ctx.save();
+        ctx.scale(pIn, pIn);
+        ctx.fillStyle = visual.primaryColor;
+        drawRoundedRect(ctx, bx - bw / 2, by - bh / 2, bw, bh, bh / 2);
+        ctx.fill();
+        drawTextLayer(ctx, textLayers[0], boxW, boxH, resScale, anim);
+        ctx.restore();
+      }
+
+      // Keyword + animated highlight underline sweep
+      if (textLayers[1]) {
+        const kwP = applyEasing(clamp((elapsed - 0.1) / 0.4, 0, 1), 'back-out');
+        const sweepP = applyEasing(clamp((elapsed - 0.25) / 0.45, 0, 1), 'ease-out');
+        const ky = ((textLayers[1].y ?? -2) / 100) * boxH;
+        const lineW = boxW * 0.56 * sweepP;
+        ctx.save();
+        ctx.fillStyle = hexToRgba(visual.primaryColor, 0.25);
+        drawRoundedRect(
+          ctx,
+          -lineW / 2,
+          ky + 26 * resScale,
+          lineW,
+          10 * resScale,
+          5 * resScale
+        );
+        ctx.fill();
+        ctx.scale(0.85 + 0.15 * kwP, 0.85 + 0.15 * kwP);
+        ctx.globalAlpha *= kwP;
+        drawTextLayer(ctx, textLayers[1], boxW, boxH, resScale, anim);
+        ctx.restore();
+      }
+
+      if (textLayers[2]) {
+        const defP = applyEasing(clamp((elapsed - 0.28) / 0.45, 0, 1), 'ease-out');
+        ctx.save();
+        ctx.translate(0, (1 - defP) * 14 * resScale);
+        ctx.globalAlpha *= defP;
+        drawTextLayer(ctx, textLayers[2], boxW, boxH, resScale, anim);
+        ctx.restore();
+      }
+      break;
+    }
+
+    // -----------------------------------------------------------------------
+    // 30. Comparison Split (Full-Screen A vs B)
+    // -----------------------------------------------------------------------
+    case 'comparison-split': {
+      drawMovingGridBackdrop(ctx, boxW, boxH, resScale, elapsed, clip);
+
+      const pIn = applyEasing(
+        clamp(elapsed / Math.max(0.2, animation.entranceDuration || 0.5), 0, 1),
+        animation.easing
+      );
+
+      // Dual-tone ambient glow
+      const leftGlow = ctx.createRadialGradient(-boxW * 0.25, 0, 10, -boxW * 0.25, 0, boxW * 0.35);
+      leftGlow.addColorStop(0, hexToRgba(visual.secondaryColor, 0.2));
+      leftGlow.addColorStop(1, 'rgba(0,0,0,0)');
+      ctx.fillStyle = leftGlow;
+      ctx.fillRect(-boxW / 2, -boxH / 2, boxW / 2, boxH);
+
+      const rightGlow = ctx.createRadialGradient(boxW * 0.25, 0, 10, boxW * 0.25, 0, boxW * 0.35);
+      rightGlow.addColorStop(0, hexToRgba(visual.primaryColor, 0.2));
+      rightGlow.addColorStop(1, 'rgba(0,0,0,0)');
+      ctx.fillStyle = rightGlow;
+      ctx.fillRect(0, -boxH / 2, boxW / 2, boxH);
+
+      // Animated center vertical divider
+      const divH = boxH * 0.72 * pIn;
+      ctx.strokeStyle = 'rgba(255,255,255,0.22)';
+      ctx.lineWidth = 2 * resScale;
+      ctx.beginPath();
+      ctx.moveTo(0, -divH / 2);
+      ctx.lineTo(0, divH / 2);
+      ctx.stroke();
+
+      // Left & Right comparison cards
+      const cardW = boxW * 0.38;
+      const cardH = boxH * 0.58;
+      if (textLayers[0]) {
+        ctx.save();
+        ctx.translate((1 - pIn) * -boxW * 0.2, 0);
+        ctx.globalAlpha *= pIn;
+        ctx.fillStyle = 'rgba(15, 18, 26, 0.78)';
+        ctx.strokeStyle = hexToRgba(visual.secondaryColor, 0.55);
+        ctx.lineWidth = 2 * resScale;
+        drawRoundedRect(ctx, -boxW * 0.24 - cardW / 2, -cardH / 2, cardW, cardH, 16 * resScale);
+        ctx.fill();
+        ctx.stroke();
+        drawTextLayer(ctx, textLayers[0], boxW, boxH, resScale, anim);
+        ctx.restore();
+      }
+      if (textLayers[1]) {
+        ctx.save();
+        ctx.translate((1 - pIn) * boxW * 0.2, 0);
+        ctx.globalAlpha *= pIn;
+        ctx.fillStyle = 'rgba(15, 18, 26, 0.78)';
+        ctx.strokeStyle = hexToRgba(visual.primaryColor, 0.65);
+        ctx.lineWidth = 2 * resScale;
+        drawRoundedRect(ctx, boxW * 0.24 - cardW / 2, -cardH / 2, cardW, cardH, 16 * resScale);
+        ctx.fill();
+        ctx.stroke();
+        drawTextLayer(ctx, textLayers[1], boxW, boxH, resScale, anim);
+        ctx.restore();
+      }
+
+      // VS Badge
+      if (textLayers[2]) {
+        const vsP = applyEasing(clamp((elapsed - 0.15) / 0.35, 0, 1), 'back-out');
+        const r = 34 * resScale * (1 + 0.04 * Math.sin(elapsed * 4));
+        ctx.save();
+        ctx.scale(vsP, vsP);
+        ctx.fillStyle = '#111622';
+        ctx.strokeStyle = '#ffffff';
+        ctx.lineWidth = 2.5 * resScale;
+        ctx.beginPath();
+        ctx.arc(0, 0, r, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+        drawTextLayer(ctx, textLayers[2], boxW, boxH, resScale, anim);
+        ctx.restore();
+      }
+      break;
+    }
+
+    // -----------------------------------------------------------------------
+    // 31. Google Search (Full-Screen Animated Search Bar + Typing)
+    // -----------------------------------------------------------------------
+    case 'google-search': {
+      drawMovingGridBackdrop(ctx, boxW, boxH, resScale, elapsed, clip);
+
+      const pIn = applyEasing(
+        clamp(elapsed / Math.max(0.2, animation.entranceDuration || 0.45), 0, 1),
+        animation.easing
+      );
+
+      // Soft drifting background glow
+      const gx = Math.cos(elapsed * 0.7) * boxW * 0.18;
+      const gOrb = ctx.createRadialGradient(gx, 0, 10, gx, 0, boxW * 0.45);
+      gOrb.addColorStop(0, hexToRgba(visual.primaryColor, 0.2));
+      gOrb.addColorStop(1, 'rgba(0,0,0,0)');
+      ctx.fillStyle = gOrb;
+      ctx.fillRect(-boxW / 2, -boxH / 2, boxW, boxH);
+
+      // Search Title
+      if (textLayers[1]) {
+        ctx.save();
+        ctx.globalAlpha *= pIn;
+        drawTextLayer(ctx, textLayers[1], boxW, boxH, resScale, anim);
+        ctx.restore();
+      }
+
+      // Search Bar Pill
+      const barW = boxW * 0.68;
+      const barH = 68 * resScale;
+      ctx.save();
+      ctx.scale(0.88 + 0.12 * pIn, 0.88 + 0.12 * pIn);
+      ctx.globalAlpha *= pIn;
+      ctx.fillStyle = '#ffffff';
+      ctx.shadowColor = 'rgba(0,0,0,0.45)';
+      ctx.shadowBlur = 24 * resScale;
+      drawRoundedRect(ctx, -barW / 2, -barH / 2, barW, barH, barH / 2);
+      ctx.fill();
+      ctx.shadowBlur = 0;
+
+      // Magnifying glass icon on left
+      const iconX = -barW / 2 + 34 * resScale;
+      ctx.strokeStyle = visual.primaryColor;
+      ctx.lineWidth = 3.2 * resScale;
+      ctx.beginPath();
+      ctx.arc(iconX, -2 * resScale, 9 * resScale, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(iconX + 6.5 * resScale, 4.5 * resScale);
+      ctx.lineTo(iconX + 13 * resScale, 11 * resScale);
+      ctx.stroke();
+
+      // Typed query text + blinking caret
+      if (textLayers[0]) {
+        const fullText = textLayers[0].text || '';
+        const typeDur = Math.max(0.8, Math.min(2.2, clip.duration * 0.48));
+        const charCount = Math.floor(
+          clamp((elapsed - 0.2) / typeDur, 0, 1) * fullText.length
+        );
+        const typed = fullText.slice(0, charCount);
+        const showCaret = Math.floor(elapsed * 2.5) % 2 === 0;
+        const displayQuery = `${typed}${showCaret ? '|' : ''}`;
+        drawTextLayer(ctx, textLayers[0], boxW, boxH, resScale, anim, displayQuery);
+      }
+      ctx.restore();
+
+      // Results meta line
+      if (textLayers[2]) {
+        const metaP = applyEasing(clamp((elapsed - 1.5) / 0.45, 0, 1), 'ease-out');
+        ctx.save();
+        ctx.globalAlpha *= metaP;
+        drawTextLayer(ctx, textLayers[2], boxW, boxH, resScale, anim);
+        ctx.restore();
+      }
+      break;
+    }
+
+    // -----------------------------------------------------------------------
+    // 32. Time Clock (Full-Screen Animated Analog + Digital Clock)
+    // -----------------------------------------------------------------------
+    case 'time-clock': {
+      drawMovingGridBackdrop(ctx, boxW, boxH, resScale, elapsed, clip);
+
+      const pIn = applyEasing(
+        clamp(elapsed / Math.max(0.2, animation.entranceDuration || 0.45), 0, 1),
+        animation.easing
+      );
+
+      // Clock face
+      const radius = Math.min(boxW, boxH) * 0.21;
+      const clockY = -boxH * 0.1;
+      ctx.save();
+      ctx.translate(0, clockY);
+      ctx.scale(pIn, pIn);
+
+      // Outer glowing ring
+      ctx.fillStyle = 'rgba(12, 16, 24, 0.88)';
+      ctx.strokeStyle = visual.primaryColor;
+      ctx.lineWidth = 4 * resScale;
+      ctx.beginPath();
+      ctx.arc(0, 0, radius, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+
+      // Rotating dashed outer ring (background/accent motion)
+      ctx.save();
+      ctx.rotate(elapsed * 0.35);
+      ctx.strokeStyle = hexToRgba(visual.secondaryColor, 0.45);
+      ctx.lineWidth = 2 * resScale;
+      ctx.setLineDash([8 * resScale, 10 * resScale]);
+      ctx.beginPath();
+      ctx.arc(0, 0, radius + 16 * resScale, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
+
+      // Hour ticks
+      for (let i = 0; i < 12; i++) {
+        const ang = (i / 12) * Math.PI * 2;
+        const r1 = radius * 0.82;
+        const r2 = radius * 0.92;
+        ctx.strokeStyle = i % 3 === 0 ? '#ffffff' : 'rgba(255,255,255,0.45)';
+        ctx.lineWidth = (i % 3 === 0 ? 3 : 1.5) * resScale;
+        ctx.beginPath();
+        ctx.moveTo(Math.cos(ang) * r1, Math.sin(ang) * r1);
+        ctx.lineTo(Math.cos(ang) * r2, Math.sin(ang) * r2);
+        ctx.stroke();
+      }
+
+      // Sweeping minute & hour hands
+      const minAng = -Math.PI / 2 + elapsed * 2.4;
+      const hourAng = -Math.PI / 2 + elapsed * 0.2;
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 4.5 * resScale;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(0, 0);
+      ctx.lineTo(Math.cos(hourAng) * radius * 0.5, Math.sin(hourAng) * radius * 0.5);
+      ctx.stroke();
+
+      ctx.strokeStyle = visual.primaryColor;
+      ctx.lineWidth = 3 * resScale;
+      ctx.beginPath();
+      ctx.moveTo(0, 0);
+      ctx.lineTo(Math.cos(minAng) * radius * 0.74, Math.sin(minAng) * radius * 0.74);
+      ctx.stroke();
+
+      ctx.fillStyle = '#ffffff';
+      ctx.beginPath();
+      ctx.arc(0, 0, 5 * resScale, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+
+      for (const l of textLayers) {
+        ctx.save();
+        ctx.globalAlpha *= pIn;
+        drawTextLayer(ctx, l, boxW, boxH, resScale, anim);
+        ctx.restore();
+      }
+      break;
+    }
+
+    // -----------------------------------------------------------------------
+    // 33. Progress Bar Stats (Full-Screen Animated Progress Fill)
+    // -----------------------------------------------------------------------
+    case 'progress-bar-stats': {
+      drawMovingGridBackdrop(ctx, boxW, boxH, resScale, elapsed, clip);
+
+      const dur = Math.max(0.4, specific.countDuration ?? 2.0);
+      const fillP = applyEasing(clamp(elapsed / dur, 0, 1), animation.easing);
+
+      const pctLayer = textLayers[1];
+      const parsedPct = pctLayer?.text
+        ? parseFloat(pctLayer.text.replace(/[^0-9.]/g, ''))
+        : 85;
+      const targetPct = Number.isFinite(parsedPct)
+        ? clamp(parsedPct, 0, 100)
+        : 85;
+      const currentPct = Math.round(targetPct * fillP);
+
+      // Progress bar track
+      const barW = boxW * 0.64;
+      const barH = 34 * resScale;
+      const barY = boxH * 0.08;
+
+      ctx.save();
+      ctx.fillStyle = 'rgba(255,255,255,0.08)';
+      ctx.strokeStyle = 'rgba(255,255,255,0.18)';
+      ctx.lineWidth = 2 * resScale;
+      drawRoundedRect(ctx, -barW / 2, barY - barH / 2, barW, barH, barH / 2);
+      ctx.fill();
+      ctx.stroke();
+
+      // Animated gradient fill
+      const fillW = Math.max(barH, (barW * (targetPct / 100)) * fillP);
+      if (targetPct > 0 && fillP > 0.01) {
+        const grad = ctx.createLinearGradient(-barW / 2, 0, -barW / 2 + fillW, 0);
+        grad.addColorStop(0, visual.secondaryColor);
+        grad.addColorStop(1, visual.primaryColor);
+        ctx.fillStyle = grad;
+        drawRoundedRect(ctx, -barW / 2, barY - barH / 2, fillW, barH, barH / 2);
+        ctx.fill();
+      }
+      ctx.restore();
+
+      if (textLayers[0]) {
+        drawTextLayer(ctx, textLayers[0], boxW, boxH, resScale, anim);
+      }
+      if (pctLayer) {
+        drawTextLayer(ctx, pctLayer, boxW, boxH, resScale, anim, `${currentPct}%`);
+      }
+      if (textLayers[2]) {
+        drawTextLayer(ctx, textLayers[2], boxW, boxH, resScale, anim);
+      }
+      break;
+    }
+
+    // -----------------------------------------------------------------------
+    // 34. Growth Bar & Line Graph (Full-Screen Animated Chart)
+    // -----------------------------------------------------------------------
+    case 'bar-line-graph': {
+      drawMovingGridBackdrop(ctx, boxW, boxH, resScale, elapsed, clip);
+
+      const rawData = textLayers[1]?.text || 'Q1:28, Q2:46, Q3:71, Q4:96';
+      const parsed = rawData
+        .split(',')
+        .map((pair) => {
+          const [lbl, val] = pair.split(':').map((s) => s.trim());
+          return {
+            label: lbl || 'Item',
+            value: Math.max(1, parseFloat(val || '50') || 50),
+          };
+        })
+        .slice(0, 8);
+
+      const maxVal = Math.max(...parsed.map((d) => d.value), 10);
+      const chartW = boxW * 0.64;
+      const chartH = boxH * 0.38;
+      const baseY = boxH * 0.18;
+
+      // Animated horizontal guide lines
+      ctx.save();
+      ctx.strokeStyle = 'rgba(255,255,255,0.14)';
+      ctx.lineWidth = 1.5 * resScale;
+      for (let g = 0; g <= 4; g++) {
+        const gy = baseY - (chartH * g) / 4;
+        ctx.beginPath();
+        ctx.moveTo(-chartW / 2, gy);
+        ctx.lineTo(chartW / 2, gy);
+        ctx.stroke();
+      }
+
+      const slotW = chartW / Math.max(1, parsed.length);
+      const barW = Math.min(72 * resScale, slotW * 0.54);
+      const points: Array<{ x: number; y: number }> = [];
+
+      parsed.forEach((d, idx) => {
+        const p = applyEasing(
+          clamp((elapsed - idx * 0.14) / 0.65, 0, 1),
+          animation.easing
+        );
+        const bx = -chartW / 2 + slotW * (idx + 0.5);
+        const bh = (d.value / maxVal) * chartH * p;
+        const by = baseY - bh;
+
+        const grad = ctx.createLinearGradient(0, by, 0, baseY);
+        grad.addColorStop(0, visual.primaryColor);
+        grad.addColorStop(1, hexToRgba(visual.secondaryColor, 0.55));
+        ctx.fillStyle = grad;
+        drawRoundedRect(ctx, bx - barW / 2, by, barW, bh, 8 * resScale);
+        ctx.fill();
+
+        // Value & label
+        ctx.fillStyle = '#ffffff';
+        ctx.font = `700 ${16 * resScale}px Segoe UI`;
+        ctx.textAlign = 'center';
+        ctx.fillText(String(Math.round(d.value * p)), bx, by - 12 * resScale);
+        ctx.fillStyle = '#9aa0ad';
+        ctx.fillText(d.label, bx, baseY + 22 * resScale);
+
+        points.push({ x: bx, y: by });
+      });
+
+      // Trend line across bar tops
+      if (points.length >= 2) {
+        ctx.strokeStyle = '#fde047';
+        ctx.lineWidth = 3 * resScale;
+        ctx.beginPath();
+        points.forEach((pt, i) => {
+          if (i === 0) ctx.moveTo(pt.x, pt.y);
+          else ctx.lineTo(pt.x, pt.y);
+        });
+        ctx.stroke();
+
+        for (const pt of points) {
+          ctx.fillStyle = '#fde047';
+          ctx.beginPath();
+          ctx.arc(pt.x, pt.y, 5 * resScale, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
+      ctx.restore();
+
+      if (textLayers[0]) {
+        drawTextLayer(ctx, textLayers[0], boxW, boxH, resScale, anim);
+      }
+      if (textLayers[2]) {
+        const badgeP = applyEasing(clamp((elapsed - 0.5) / 0.45, 0, 1), 'back-out');
+        ctx.save();
+        ctx.globalAlpha *= badgeP;
+        drawTextLayer(ctx, textLayers[2], boxW, boxH, resScale, anim);
+        ctx.restore();
+      }
+      break;
+    }
+
+    // -----------------------------------------------------------------------
+    // 35. Math Equation Solver (Full-Screen Animated Formula + Result)
+    // -----------------------------------------------------------------------
+    case 'math-equation-solve': {
+      drawMovingGridBackdrop(ctx, boxW, boxH, resScale, elapsed, clip);
+
+      // Floating background math symbols
+      const symbols = ['+', '×', '÷', '=', 'π', '∑', '%', '√'];
+      ctx.save();
+      ctx.font = `700 ${28 * resScale}px Consolas`;
+      ctx.fillStyle = hexToRgba(visual.secondaryColor, 0.16);
+      ctx.textAlign = 'center';
+      symbols.forEach((sym, i) => {
+        const sx = Math.sin(i * 1.9 + elapsed * 0.35) * boxW * 0.42;
+        const sy = Math.cos(i * 2.3 + elapsed * 0.28) * boxH * 0.38;
+        ctx.fillText(sym, sx, sy);
+      });
+      ctx.restore();
+
+      const exprP = applyEasing(clamp(elapsed / 0.55, 0, 1), 'ease-out');
+      const resP = applyEasing(clamp((elapsed - 0.55) / 0.45, 0, 1), 'back-out');
+
+      if (textLayers[2]) {
+        drawTextLayer(ctx, textLayers[2], boxW, boxH, resScale, anim);
+      }
+      if (textLayers[0]) {
+        ctx.save();
+        ctx.globalAlpha *= exprP;
+        ctx.translate(0, (1 - exprP) * -14 * resScale);
+        drawTextLayer(ctx, textLayers[0], boxW, boxH, resScale, anim);
+        ctx.restore();
+      }
+
+      // Animated divider bar
+      const lineW = boxW * 0.38 * resP;
+      ctx.fillStyle = hexToRgba(visual.primaryColor, 0.7);
+      ctx.fillRect(-lineW / 2, 0, lineW, 3 * resScale);
+
+      if (textLayers[1]) {
+        ctx.save();
+        ctx.scale(0.75 + 0.25 * resP, 0.75 + 0.25 * resP);
+        ctx.globalAlpha *= resP;
+        drawTextLayer(ctx, textLayers[1], boxW, boxH, resScale, anim);
+        ctx.restore();
+      }
+      break;
+    }
+
+    // -----------------------------------------------------------------------
+    // 36. Math Breakdown & ROI (Full-Screen Before -> After + Delta)
+    // -----------------------------------------------------------------------
+    case 'math-percentage-delta': {
+      drawMovingGridBackdrop(ctx, boxW, boxH, resScale, elapsed, clip);
+
+      const pIn = applyEasing(clamp(elapsed / 0.5, 0, 1), 'ease-out');
+      const badgeP = applyEasing(clamp((elapsed - 0.35) / 0.45, 0, 1), 'back-out');
+
+      // Pulsing radial glow
+      const glow = ctx.createRadialGradient(0, 0, 10, 0, 0, boxW * 0.44);
+      glow.addColorStop(0, hexToRgba(visual.primaryColor, 0.2));
+      glow.addColorStop(1, 'rgba(0,0,0,0)');
+      ctx.fillStyle = glow;
+      ctx.fillRect(-boxW / 2, -boxH / 2, boxW, boxH);
+
+      if (textLayers[0]) {
+        ctx.save();
+        ctx.globalAlpha *= pIn;
+        drawTextLayer(ctx, textLayers[0], boxW, boxH, resScale, anim);
+        ctx.restore();
+      }
+      if (textLayers[1]) {
+        ctx.save();
+        ctx.scale(0.88 + 0.12 * pIn, 0.88 + 0.12 * pIn);
+        ctx.globalAlpha *= pIn;
+        drawTextLayer(ctx, textLayers[1], boxW, boxH, resScale, anim);
+        ctx.restore();
+      }
+      if (textLayers[2]) {
+        const dy = ((textLayers[2].y ?? 18) / 100) * boxH;
+        const pw = boxW * 0.44;
+        const ph = 50 * resScale;
+        ctx.save();
+        ctx.scale(badgeP, badgeP);
+        ctx.fillStyle = hexToRgba(visual.primaryColor, 0.16);
+        ctx.strokeStyle = visual.primaryColor;
+        ctx.lineWidth = 2 * resScale;
+        drawRoundedRect(ctx, -pw / 2, dy - ph / 2, pw, ph, ph / 2);
+        ctx.fill();
+        ctx.stroke();
+        drawTextLayer(ctx, textLayers[2], boxW, boxH, resScale, anim);
+        ctx.restore();
       }
       break;
     }

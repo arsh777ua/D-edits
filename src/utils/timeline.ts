@@ -1,7 +1,8 @@
-import type { AudioClip, TimelineClip, TrackType } from '../types/editor';
+import type { AudioClip, TimelineClip, TimelineGap, TrackType } from '../types/editor';
 import { clamp, uid } from './time';
 
 export const MIN_CLIP_DURATION = 0.2;
+export const MIN_GAP_DURATION = 0.02;
 
 export function getProjectDuration(clips: TimelineClip[]): number {
   if (clips.length === 0) return 0;
@@ -196,4 +197,117 @@ export function computeAudioClipGain(clip: AudioClip, time: number): number {
     factor = Math.min(factor, clamp((clip.duration - localTime) / clip.fadeOut, 0, 1));
   }
   return clamp(clip.volume * factor, 0, 10);
+}
+
+/**
+ * Find all blank spaces (gaps) on a specific track layer up to its last clip.
+ * Includes any leading gap from 0s to the first clip (`isLeading: true`) and
+ * all gaps between consecutive clips (`isLeading: false`).
+ */
+export function findTrackGaps(
+  clips: TimelineClip[],
+  trackType: TrackType,
+  trackIndex = 0
+): TimelineGap[] {
+  const trackClips = clips
+    .filter((c) => c.trackType === trackType && (c.trackIndex ?? 0) === trackIndex)
+    .sort((a, b) => a.startTime - b.startTime);
+
+  if (trackClips.length === 0) return [];
+
+  const gaps: TimelineGap[] = [];
+  let cursor = 0;
+  let seenClip = false;
+
+  for (const clip of trackClips) {
+    const gapDuration = clip.startTime - cursor;
+    if (gapDuration > MIN_GAP_DURATION) {
+      gaps.push({
+        id: `${trackType}:${trackIndex}:${cursor.toFixed(4)}-${clip.startTime.toFixed(4)}`,
+        trackType,
+        trackIndex,
+        startTime: cursor,
+        endTime: clip.startTime,
+        duration: gapDuration,
+        isLeading: !seenClip,
+      });
+    }
+    seenClip = true;
+    cursor = Math.max(cursor, clip.startTime + clip.duration);
+  }
+
+  return gaps;
+}
+
+/**
+ * Ripple-close the given gaps by shifting subsequent clips on each gap's track left.
+ */
+export function deleteGapsFromClips(
+  clips: TimelineClip[],
+  gaps: TimelineGap[]
+): TimelineClip[] {
+  if (gaps.length === 0) return clips;
+
+  let changed = false;
+  const next = clips.map((clip) => {
+    const clipTrackIndex = clip.trackIndex ?? 0;
+    let shift = 0;
+    for (const gap of gaps) {
+      if (
+        gap.trackType === clip.trackType &&
+        gap.trackIndex === clipTrackIndex &&
+        gap.endTime <= clip.startTime + 0.001
+      ) {
+        shift += gap.duration;
+      }
+    }
+    if (shift <= 0) return clip;
+    changed = true;
+    return {
+      ...clip,
+      startTime: Math.max(0, clip.startTime - shift),
+    };
+  });
+
+  return changed ? next : clips;
+}
+
+/**
+ * Expands any unrendered compound clips into their underlying timeline clips
+ * with timestamps offset and clamped to the compound clip's bounds.
+ */
+export function flattenCompoundClips(clips: TimelineClip[]): TimelineClip[] {
+  const out: TimelineClip[] = [];
+  for (const c of clips) {
+    if (
+      c.trackType === 'video' &&
+      c.isCompound &&
+      !c.renderedMediaId &&
+      c.compoundClips &&
+      c.compoundClips.length > 0
+    ) {
+      const offset = c.startTime - c.sourceStart;
+      const clipEnd = c.startTime + c.duration;
+      for (const sub of c.compoundClips) {
+        const subStart = sub.startTime + offset;
+        const subEnd = subStart + sub.duration;
+        const clampedStart = Math.max(c.startTime, subStart);
+        const clampedEnd = Math.min(clipEnd, subEnd);
+        if (clampedEnd > clampedStart + 0.01) {
+          const trimOffset = clampedStart - subStart;
+          const speed = sub.trackType === 'video' ? sub.speed : 1;
+          out.push({
+            ...sub,
+            id: `${c.id}::${sub.id}`,
+            startTime: clampedStart,
+            duration: clampedEnd - clampedStart,
+            sourceStart: sub.sourceStart + trimOffset * speed,
+          });
+        }
+      }
+    } else {
+      out.push(c);
+    }
+  }
+  return out;
 }

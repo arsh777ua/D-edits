@@ -4,9 +4,10 @@
   "version": "0.0.0",
   "type": "module",
   "scripts": {
-    "dev": "vite",
-    "build": "tsc -b && tsc -p tsconfig.mcp.json && vite build",
+    "dev": "tsc -p tsconfig.server.json && vite",
+    "build": "tsc -b && tsc -p tsconfig.mcp.json && tsc -p tsconfig.server.json && vite build",
     "build:mcp": "tsc -p tsconfig.mcp.json",
+    "build:server": "tsc -p tsconfig.server.json",
     "mcp": "node mcp/dist/server.js",
     "bridge": "node server/mcp-bridge.mjs",
     "lint": "oxlint",

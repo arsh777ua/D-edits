@@ -1,0 +1,44 @@
+master prompts:
+
+1st.
+
+I have opened a project in my video editor. Get me the full details of the currently open project, including:
+- Project name, ID, and file location
+- Resolution, aspect ratio, FPS, and total duration
+- All tracks on the timeline
+- All imported media assets and current clips
+
+2nd.
+
+I have already generated the captions and transcript for the video in the timeline. Read the captions and transcript carefully, understand the video and story structure, and divide the entire video into:
+1. Intro (hook & setup)
+2. Chapters (ordered story/topic sections with exact start–end timestamps)
+
+Create a clear plan sheet showing the video's story structure, key moments in each section, and an editing plan (chapter titles, visual callouts, pacing, and CTAs).
+
+3rd
+
+Edit the specified section of the video from our plan.
+1. Review the exact caption timestamps for this section.
+2. Add at least 3 graphic templates (no upper limit—use as many as fit naturally) and sync each one to the exact caption timestamps.
+3. Every graphic template is fully editable and customizable—immediately update all text, label, search query, and counter layers using relevant keywords and numbers from the captions so they match what is being said on screen.
+
+Variables:
+- SECTION_TO_EDIT: [Intro / Chapter 1 / Chapter 2 / etc.]
+- MIN_GRAPHICS: [3]
+
+4th.
+
+Add GIFs from the Assets tab to the specified section of the video we are editing right now:
+1. Review the captions in this section and pick the best moments for visual reactions or emphasis.
+2. Add at least 4 GIFs (use your judgment for the best count—quality over clutter).
+3. Use full/complete GIF lengths where possible, and sync each GIF's start time directly to the matching caption.
+4. Place all GIFs on Video Layer 2.
+5. Set the scale of all GIFs to 60% and align them at the center of the screen.
+
+Variables:
+- SECTION_TO_EDIT: [Intro / Chapter 1 / Chapter 2 / etc.]
+- MIN_GIFS: [4]
+- TARGET_TRACK: [Video 2]
+- GIF_SCALE: [60%]
+- ALIGNMENT: [Center]

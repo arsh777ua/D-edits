@@ -3,7 +3,8 @@ import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { z } from 'zod';
 
 const BRIDGE_URL =
-  process.env.CUTLITE_BRIDGE_URL?.replace(/\/+$/, '') || 'http://127.0.0.1:8766';
+  (process.env.DEDITS_BRIDGE_URL || process.env.CUTLITE_BRIDGE_URL)?.replace(/\/+$/, '') ||
+  'http://127.0.0.1:8766';
 
 async function bridgeRequest<T = unknown>(
   path: string,
@@ -20,7 +21,7 @@ async function bridgeRequest<T = unknown>(
     });
   } catch (err) {
     throw new Error(
-      `Cannot reach CutLite Bridge at ${BRIDGE_URL}. Make sure CutLite is running (npm run dev or start.bat). Original error: ${
+      `Cannot reach D-EDITS Bridge at ${BRIDGE_URL}. Make sure D-EDITS is running (npm run dev or start.bat). Original error: ${
         err instanceof Error ? err.message : String(err)
       }`
     );
@@ -74,14 +75,14 @@ function errorText(err: unknown) {
 }
 
 const server = new McpServer({
-  name: 'cutlite-video-editor',
+  name: 'd-edits-video-editor',
   version: '1.0.0',
 });
 
 // 1. Inspect editor state
 server.tool(
   'get_editor_state',
-  'Get the live state of the CutLite video editor (active project, screen, playhead, tracks, media assets, timeline clips, and saved projects).',
+  'Get the live state of the D-EDITS video editor (active project, screen, playhead, tracks, media assets, timeline clips, and saved projects).',
   {},
   async () => {
     try {
@@ -97,7 +98,7 @@ server.tool(
       return jsonText({
         connected: false,
         message:
-          'No CutLite browser tab is currently connected. Open CutLite in your browser (e.g. http://localhost:5173).',
+          'No D-EDITS browser tab is currently connected. Open D-EDITS in your browser (e.g. http://localhost:5173).',
         lastKnownState: cached.state,
       });
     } catch (err) {
@@ -108,7 +109,7 @@ server.tool(
 
 server.tool(
   'list_projects',
-  'List all saved CutLite projects.',
+  'List all saved D-EDITS projects.',
   {},
   async () => {
     try {
@@ -123,7 +124,7 @@ server.tool(
 // 2. Project management
 server.tool(
   'create_project',
-  'Create a new CutLite video project and open it in the editor.',
+  'Create a new D-EDITS video project and open it in the editor.',
   {
     name: z.string().optional().describe('Project name (default: "AI Video Project")'),
     width: z.number().int().positive().optional().describe('Canvas width in px (e.g. 1920 or 1080)'),
@@ -151,7 +152,7 @@ server.tool(
 
 server.tool(
   'open_project',
-  'Open an existing saved CutLite project by its ID.',
+  'Open an existing saved D-EDITS project by its ID.',
   {
     projectId: z.string().describe('Project ID from list_projects or get_editor_state'),
   },
@@ -190,7 +191,7 @@ server.tool(
 // 3. Media library
 server.tool(
   'import_media_from_path',
-  'Import a local video, audio, or image file from disk into the CutLite Media Library.',
+  'Import a local video, audio, or image file from disk into the D-EDITS Media Library.',
   {
     filePath: z.string().describe('Absolute or relative path to the local media file'),
     addToTimeline: z
@@ -540,7 +541,7 @@ server.tool(
 // 5. Motion Graphics, SFX & Silence Removal
 server.tool(
   'list_graphic_presets',
-  'List all built-in and custom motion graphic presets/templates available in CutLite.',
+  'List all built-in and custom motion graphic presets/templates available in D-EDITS.',
   {},
   async () => {
     try {
@@ -627,27 +628,30 @@ server.tool(
 
 server.tool(
   'remove_silence',
-  'Automatically detect and remove silent pauses from a video or audio clip.',
+  'Automatically detect and remove silent pauses from a specific video/audio clip, or from ALL clips on the timeline when clipId is omitted or "all".',
   {
-    clipId: z.string().describe('ID of the video or audio clip to process'),
+    clipId: z
+      .string()
+      .optional()
+      .describe('ID of the video/audio clip to process, or omit / pass "all" to process every clip on the timeline'),
     thresholdDb: z
       .number()
       .min(-60)
       .max(-10)
       .optional()
-      .describe('Volume threshold in dB below which audio is treated as silence (default -35)'),
+      .describe('Volume threshold in dB below which audio is treated as silence (default -40)'),
     minSilenceSec: z
       .number()
       .min(0.1)
       .max(2.0)
       .optional()
-      .describe('Minimum silence duration in seconds to cut (default 0.35)'),
+      .describe('Minimum silence duration in seconds to cut (default 0.5)'),
     paddingSec: z
       .number()
       .min(0)
-      .max(0.3)
+      .max(0.5)
       .optional()
-      .describe('Padding in seconds kept around speech (default 0.08)'),
+      .describe('Padding in seconds kept around speech (default 0.3)'),
     rippleCloseGaps: z
       .boolean()
       .optional()
@@ -655,7 +659,7 @@ server.tool(
   },
   async (args) => {
     try {
-      const result = await sendEditorCommand('remove_silence', args, 60000);
+      const result = await sendEditorCommand('remove_silence', args, 90000);
       return jsonText(result);
     } catch (err) {
       return errorText(err);
@@ -763,7 +767,7 @@ server.tool(
 
 server.tool(
   'open_export_modal',
-  'Open or close the video Export modal in the CutLite UI.',
+  'Open or close the video Export modal in the D-EDITS UI.',
   {
     open: z.boolean().optional().default(true),
   },
@@ -777,13 +781,730 @@ server.tool(
   }
 );
 
+// 7. New Timeline Cleanup, Gaps, Custom Assets, Transcription, Compound Clips & Render
+server.tool(
+  'remove_empty_tracks',
+  'Remove all empty layers/tracks from the timeline (keeps one fallback track if the entire timeline is empty).',
+  {},
+  async () => {
+    try {
+      const result = await sendEditorCommand('remove_empty_tracks');
+      return jsonText(result);
+    } catch (err) {
+      return errorText(err);
+    }
+  }
+);
+
+server.tool(
+  'list_timeline_gaps',
+  'List all blank spaces (gaps) on the timeline, including leading gaps and between-clip gaps.',
+  {
+    trackType: z
+      .enum(['video', 'audio', 'text', 'captions', 'graphics'])
+      .optional()
+      .describe('Optional track type filter'),
+    trackIndex: z.number().int().min(0).optional().describe('Optional track index filter'),
+    betweenClipsOnly: z
+      .boolean()
+      .optional()
+      .describe('If true, exclude leading gaps before the first clip on each track'),
+  },
+  async (args) => {
+    try {
+      const result = await sendEditorCommand('list_timeline_gaps', args);
+      return jsonText(result);
+    } catch (err) {
+      return errorText(err);
+    }
+  }
+);
+
+server.tool(
+  'delete_timeline_gaps',
+  'Ripple-close blank spaces (gaps) on the timeline by gapIds, or delete all between-clip gaps.',
+  {
+    gapIds: z
+      .array(z.string())
+      .optional()
+      .describe('Specific gap IDs from list_timeline_gaps to delete'),
+    allBetweenClips: z
+      .boolean()
+      .optional()
+      .default(true)
+      .describe('When gapIds is omitted, delete all between-clip gaps (default true)'),
+  },
+  async (args) => {
+    try {
+      const result = await sendEditorCommand('delete_timeline_gaps', args);
+      return jsonText(result);
+    } catch (err) {
+      return errorText(err);
+    }
+  }
+);
+
+server.tool(
+  'list_custom_assets',
+  'List custom assets from the Assets Library (custom assets/sfx, media, gifs, music).',
+  {
+    category: z
+      .enum(['sfx', 'media', 'gifs', 'music'])
+      .optional()
+      .describe('Optional category filter'),
+  },
+  async (args) => {
+    try {
+      const result = await sendEditorCommand('list_custom_assets', args);
+      return jsonText(result);
+    } catch (err) {
+      return errorText(err);
+    }
+  }
+);
+
+server.tool(
+  'import_custom_asset',
+  'Import a custom asset from the Assets Library (sfx, media, gifs, music) into the project and optionally add it to the timeline.',
+  {
+    fileName: z.string().describe('File name or asset name from list_custom_assets'),
+    category: z
+      .enum(['sfx', 'media', 'gifs', 'music'])
+      .optional()
+      .describe('Optional category hint'),
+    addToTimeline: z
+      .boolean()
+      .optional()
+      .default(true)
+      .describe('Whether to immediately place the asset on the timeline (default true)'),
+    startTime: z
+      .number()
+      .min(0)
+      .optional()
+      .describe('Timeline start time in seconds (defaults to end of track)'),
+    trackIndex: z
+      .number()
+      .int()
+      .min(0)
+      .optional()
+      .describe('Target track layer index (default 0)'),
+  },
+  async (args) => {
+    try {
+      const result = await sendEditorCommand('import_custom_asset', args, 60000);
+      return jsonText(result);
+    } catch (err) {
+      return errorText(err);
+    }
+  }
+);
+
+server.tool(
+  'transcribe_timeline',
+  'Transcribe the timeline audio (or specific clipIds) using Whisper and return timestamped segments.',
+  {
+    mode: z
+      .enum(['hinglish', 'english'])
+      .optional()
+      .default('hinglish')
+      .describe('Transcription language mode (default hinglish)'),
+    clipIds: z
+      .array(z.string())
+      .optional()
+      .describe('Optional subset of timeline clip IDs to transcribe; omit to transcribe the whole timeline'),
+  },
+  async (args) => {
+    try {
+      const result = await sendEditorCommand('transcribe_timeline', args, 120000);
+      return jsonText(result);
+    } catch (err) {
+      return errorText(err);
+    }
+  }
+);
+
+server.tool(
+  'create_compound_clip',
+  'Group selected clips (or specified clipIds) into a single Compound Clip on the timeline.',
+  {
+    clipIds: z
+      .array(z.string())
+      .optional()
+      .describe('Clip IDs to group into a compound clip; defaults to current timeline selection'),
+  },
+  async (args) => {
+    try {
+      const result = await sendEditorCommand('create_compound_clip', args);
+      return jsonText(result);
+    } catch (err) {
+      return errorText(err);
+    }
+  }
+);
+
+server.tool(
+  'uncompound_clip',
+  'Expand a Compound Clip back into its individual editable clips on the timeline.',
+  {
+    clipId: z
+      .string()
+      .optional()
+      .describe('ID of the compound clip to expand; defaults to currently selected clip'),
+  },
+  async (args) => {
+    try {
+      const result = await sendEditorCommand('uncompound_clip', args);
+      return jsonText(result);
+    } catch (err) {
+      return errorText(err);
+    }
+  }
+);
+
+server.tool(
+  'render_timeline',
+  'Pre-render the whole timeline (default) or a selected clip/compound clip for smoother preview playback.',
+  {
+    scope: z
+      .enum(['timeline', 'selected'])
+      .optional()
+      .default('timeline')
+      .describe('Render "timeline" (whole timeline, default) or "selected" (specific clip/compound)'),
+    clipId: z
+      .string()
+      .optional()
+      .describe('Optional clipId when scope is "selected"; defaults to currently selected clip'),
+  },
+  async (args) => {
+    try {
+      const result = await sendEditorCommand('render_timeline', args, 180000);
+      return jsonText(result);
+    } catch (err) {
+      return errorText(err);
+    }
+  }
+);
+
+// 8. Precision Trimming, Cutting, Moving, Duplicating
+server.tool(
+  'trim_clip',
+  'Trim the start and/or end of a clip with optional ripple shift of subsequent clips on the same track.',
+  {
+    clipId: z.string(),
+    newStartTime: z.number().min(0).optional().describe('Explicit new timeline startTime in seconds'),
+    newDuration: z.number().min(0.2).optional().describe('Explicit new duration in seconds'),
+    trimStartDelta: z.number().optional().describe('Shift start edge by delta seconds (+ trims inward, - extends outward)'),
+    trimEndDelta: z.number().optional().describe('Shift end edge by delta seconds (+ extends, - trims inward)'),
+    ripple: z.boolean().optional().default(false).describe('If true, shift subsequent clips on the same track when trimming end'),
+  },
+  async (args) => {
+    try {
+      const result = await sendEditorCommand('trim_clip', args);
+      return jsonText(result);
+    } catch (err) {
+      return errorText(err);
+    }
+  }
+);
+
+server.tool(
+  'cut_clip_range',
+  'Remove an unnecessary time range [rangeStart, rangeEnd] (in timeline seconds) from inside a clip and ripple-close the gap.',
+  {
+    clipId: z.string(),
+    rangeStart: z.number().min(0).describe('Timeline start time (seconds) of the unwanted section'),
+    rangeEnd: z.number().min(0).describe('Timeline end time (seconds) of the unwanted section'),
+    ripple: z.boolean().optional().default(true).describe('If true, close the cut gap and shift subsequent clips left (default true)'),
+  },
+  async (args) => {
+    try {
+      const result = await sendEditorCommand('cut_clip_range', args);
+      return jsonText(result);
+    } catch (err) {
+      return errorText(err);
+    }
+  }
+);
+
+server.tool(
+  'move_clip',
+  'Move a clip to a new timeline startTime and/or trackIndex.',
+  {
+    clipId: z.string(),
+    startTime: z.number().min(0).optional(),
+    trackIndex: z.number().int().min(0).optional(),
+  },
+  async (args) => {
+    try {
+      const result = await sendEditorCommand('move_clip', args);
+      return jsonText(result);
+    } catch (err) {
+      return errorText(err);
+    }
+  }
+);
+
+server.tool(
+  'duplicate_clips',
+  'Duplicate specified clipIds (or current timeline selection) immediately after their span.',
+  {
+    clipIds: z.array(z.string()).optional(),
+  },
+  async (args) => {
+    try {
+      const result = await sendEditorCommand('duplicate_clips', args);
+      return jsonText(result);
+    } catch (err) {
+      return errorText(err);
+    }
+  }
+);
+
+server.tool(
+  'set_timeline_zoom',
+  'Set the timeline zoom level in pixels per second (10 to 160).',
+  {
+    zoom: z.number().min(10).max(160),
+  },
+  async ({ zoom }) => {
+    try {
+      const result = await sendEditorCommand('set_zoom', { zoom });
+      return jsonText(result);
+    } catch (err) {
+      return errorText(err);
+    }
+  }
+);
+
+// 9. Granular Graphics Template Editing
+server.tool(
+  'get_graphic_clip_details',
+  'Get the full breakdown of a GraphicClip (layers, visual style, transform, animation, specific settings, and SFX).',
+  {
+    clipId: z.string(),
+  },
+  async (args) => {
+    try {
+      const result = await sendEditorCommand('get_graphic_clip_details', args);
+      return jsonText(result);
+    } catch (err) {
+      return errorText(err);
+    }
+  }
+);
+
+server.tool(
+  'update_graphic_layer',
+  'Edit a single layer inside a GraphicClip by layerId or layerIndex (text, font, color, position, scale, opacity, visibility, etc.).',
+  {
+    clipId: z.string(),
+    layerId: z.string().optional(),
+    layerIndex: z.number().int().min(0).optional(),
+    patch: z.record(z.string(), z.unknown()).describe('Layer properties to update (text, visible, fontFamily, fontWeight, fontSize, letterSpacing, lineHeight, color, bgColor, bgOpacity, x, y, scale, rotation, opacity, delay)'),
+  },
+  async (args) => {
+    try {
+      const result = await sendEditorCommand('update_graphic_layer', args);
+      return jsonText(result);
+    } catch (err) {
+      return errorText(err);
+    }
+  }
+);
+
+server.tool(
+  'manage_graphic_layer',
+  'Add, remove, or reorder layers inside a GraphicClip.',
+  {
+    clipId: z.string(),
+    action: z.enum(['add', 'remove', 'move_up', 'move_down']),
+    layerId: z.string().optional().describe('Required for remove, move_up, move_down'),
+    type: z.enum(['text', 'shape', 'media', 'icon', 'doodle', 'window']).optional().describe('Layer type when adding'),
+    name: z.string().optional(),
+    text: z.string().optional(),
+    color: z.string().optional(),
+    x: z.number().optional(),
+    y: z.number().optional(),
+  },
+  async (args) => {
+    try {
+      const result = await sendEditorCommand('manage_graphic_layer', args);
+      return jsonText(result);
+    } catch (err) {
+      return errorText(err);
+    }
+  }
+);
+
+server.tool(
+  'update_graphic_visual',
+  'Update visual style of a GraphicClip (backgroundColor, backgroundOpacity, primaryColor, secondaryColor, gradientEnabled, strokeColor, strokeWidth, borderRadius, shadowBlur, glowIntensity, opacity, blendMode, texture).',
+  {
+    clipId: z.string(),
+    visual: z.record(z.string(), z.unknown()),
+  },
+  async (args) => {
+    try {
+      const result = await sendEditorCommand('update_graphic_visual', args);
+      return jsonText(result);
+    } catch (err) {
+      return errorText(err);
+    }
+  }
+);
+
+server.tool(
+  'update_graphic_transform',
+  'Update transform & crop of a GraphicClip (x, y, width, height, scaleX, scaleY, rotation, alignH, alignV, cropTop, cropRight, cropBottom, cropLeft).',
+  {
+    clipId: z.string(),
+    transform: z.record(z.string(), z.unknown()),
+  },
+  async (args) => {
+    try {
+      const result = await sendEditorCommand('update_graphic_transform', args);
+      return jsonText(result);
+    } catch (err) {
+      return errorText(err);
+    }
+  }
+);
+
+server.tool(
+  'update_graphic_animation',
+  'Update entrance, exit, loop, duration, speed, easing, direction, and stagger of a GraphicClip.',
+  {
+    clipId: z.string(),
+    animation: z.record(z.string(), z.unknown()),
+  },
+  async (args) => {
+    try {
+      const result = await sendEditorCommand('update_graphic_animation', args);
+      return jsonText(result);
+    } catch (err) {
+      return errorText(err);
+    }
+  }
+);
+
+server.tool(
+  'update_graphic_specific',
+  'Update template-specific parameters of a GraphicClip (e.g. gridSize, countFrom, countTo, countDuration, letterboxBars, neonGlow, hudLabel, channelOffset, windowTheme, etc.).',
+  {
+    clipId: z.string(),
+    specific: z.record(z.string(), z.unknown()),
+  },
+  async (args) => {
+    try {
+      const result = await sendEditorCommand('update_graphic_specific', args);
+      return jsonText(result);
+    } catch (err) {
+      return errorText(err);
+    }
+  }
+);
+
+server.tool(
+  'update_graphic_sfx',
+  'Configure synced SFX on a GraphicClip (enabled, sfxFile, sfxName, volume, delay, triggerMode: "on-start" | "per-word" | "on-target").',
+  {
+    clipId: z.string(),
+    sfx: z.record(z.string(), z.unknown()),
+  },
+  async (args) => {
+    try {
+      const result = await sendEditorCommand('update_graphic_sfx', args);
+      return jsonText(result);
+    } catch (err) {
+      return errorText(err);
+    }
+  }
+);
+
+// 10. Dedicated Video, Audio & Text Property Editors
+server.tool(
+  'update_video_clip_properties',
+  'Update VideoClip properties (scale, x, y, rotate, cropTop, cropRight, cropBottom, cropLeft, volume, speed, brightness, contrast).',
+  {
+    clipId: z.string(),
+    properties: z.record(z.string(), z.unknown()),
+  },
+  async (args) => {
+    try {
+      const result = await sendEditorCommand('update_video_clip_properties', args);
+      return jsonText(result);
+    } catch (err) {
+      return errorText(err);
+    }
+  }
+);
+
+server.tool(
+  'update_audio_clip_properties',
+  'Update AudioClip properties (volume, fadeIn, fadeOut).',
+  {
+    clipId: z.string(),
+    properties: z.record(z.string(), z.unknown()),
+  },
+  async (args) => {
+    try {
+      const result = await sendEditorCommand('update_audio_clip_properties', args);
+      return jsonText(result);
+    } catch (err) {
+      return errorText(err);
+    }
+  }
+);
+
+server.tool(
+  'update_text_clip_properties',
+  'Update Text or Caption clip properties (text, fontSize, color, fontFamily, x, y, bold, outlineColor, outlineWidth, shadowColor, shadowBlur, captionTemplate, highlightColor, bgColor, bgOpacity).',
+  {
+    clipId: z.string(),
+    properties: z.record(z.string(), z.unknown()),
+  },
+  async (args) => {
+    try {
+      const result = await sendEditorCommand('update_text_clip_properties', args);
+      return jsonText(result);
+    } catch (err) {
+      return errorText(err);
+    }
+  }
+);
+
+// 11. Transcript-Driven CLI Video Editing Tools
+server.tool(
+  'find_transcript_matches',
+  'Search the video transcript (or run transcription) for specific words/phrases or common filler words, returning matching timeline [start, end] ranges and clipIds.',
+  {
+    queries: z
+      .array(z.string())
+      .optional()
+      .describe('Words or phrases to locate in the transcript'),
+    includeFillers: z
+      .boolean()
+      .optional()
+      .default(false)
+      .describe('If true, also detect common filler words (um, uh, basically, you know, etc.)'),
+    mode: z
+      .enum(['hinglish', 'english'])
+      .optional()
+      .default('hinglish')
+      .describe('Transcription language mode when segments are not provided'),
+    segments: z
+      .array(z.record(z.string(), z.unknown()))
+      .optional()
+      .describe('Optional pre-fetched segments from transcribe_timeline to avoid re-transcribing'),
+  },
+  async (args) => {
+    try {
+      const result = await sendEditorCommand('find_transcript_matches', args, 120000);
+      return jsonText(result);
+    } catch (err) {
+      return errorText(err);
+    }
+  }
+);
+
+server.tool(
+  'cut_transcript_ranges',
+  'Batch-remove multiple unwanted [start, end] transcript time ranges across timeline video/audio clips and ripple-close all gaps cleanly.',
+  {
+    ranges: z
+      .array(
+        z.object({
+          start: z.number().min(0),
+          end: z.number().min(0),
+        })
+      )
+      .describe('List of timeline { start, end } ranges in seconds to cut out'),
+    ripple: z
+      .boolean()
+      .optional()
+      .default(true)
+      .describe('Ripple-close gaps after cutting (default true)'),
+    trackTypes: z
+      .array(z.enum(['video', 'audio', 'text', 'captions', 'graphics']))
+      .optional()
+      .describe('Track types to cut (defaults to ["video", "audio"])'),
+  },
+  async (args) => {
+    try {
+      const result = await sendEditorCommand('cut_transcript_ranges', args);
+      return jsonText(result);
+    } catch (err) {
+      return errorText(err);
+    }
+  }
+);
+
+server.tool(
+  'keep_only_transcript_ranges',
+  'Keep ONLY the specified [start, end] transcript highlight ranges from video/audio clips, removing everything else and packing them sequentially from 0s.',
+  {
+    ranges: z
+      .array(
+        z.object({
+          start: z.number().min(0),
+          end: z.number().min(0),
+        })
+      )
+      .describe('List of timeline { start, end } ranges in seconds to keep'),
+    trackTypes: z
+      .array(z.enum(['video', 'audio']))
+      .optional()
+      .describe('Track types to assemble (defaults to ["video", "audio"])'),
+  },
+  async (args) => {
+    try {
+      const result = await sendEditorCommand('keep_only_transcript_ranges', args);
+      return jsonText(result);
+    } catch (err) {
+      return errorText(err);
+    }
+  }
+);
+
+server.tool(
+  'reorder_transcript_ranges',
+  'Reorder video/audio sections on the timeline by specifying [start, end] transcript ranges in the desired new playback sequence (e.g., move a hook to 0s).',
+  {
+    ranges: z
+      .array(
+        z.object({
+          start: z.number().min(0),
+          end: z.number().min(0),
+        })
+      )
+      .describe('Ordered list of timeline { start, end } ranges in the desired new sequence'),
+    trackTypes: z
+      .array(z.enum(['video', 'audio']))
+      .optional()
+      .describe('Track types to reorder (defaults to ["video", "audio"])'),
+  },
+  async (args) => {
+    try {
+      const result = await sendEditorCommand('reorder_transcript_ranges', args);
+      return jsonText(result);
+    } catch (err) {
+      return errorText(err);
+    }
+  }
+);
+
+// 12. Dedicated GIF, Video & Image Operations
+server.tool(
+  'list_visual_clips',
+  'List all video, image, and GIF clips on the timeline with their transform, crop, speed, volume, and color properties.',
+  {
+    mediaType: z
+      .enum(['video', 'image', 'gif'])
+      .optional()
+      .describe('Optional filter by "video", "image", or "gif"'),
+  },
+  async (args) => {
+    try {
+      const result = await sendEditorCommand('list_visual_clips', args);
+      return jsonText(result);
+    } catch (err) {
+      return errorText(err);
+    }
+  }
+);
+
+server.tool(
+  'transform_visual_clip',
+  'Position, scale, rotate, crop, or reset a GIF, image, or video clip on the canvas.',
+  {
+    clipId: z.string(),
+    x: z.number().min(-100).max(100).optional().describe('Horizontal offset % (-100 to 100)'),
+    y: z.number().min(-100).max(100).optional().describe('Vertical offset % (-100 to 100)'),
+    scale: z.number().min(0.1).max(3).optional().describe('Scale multiplier (0.1 to 3.0)'),
+    rotate: z.number().min(-180).max(180).optional().describe('Rotation in degrees (-180 to 180)'),
+    cropTop: z.number().min(0).max(45).optional(),
+    cropRight: z.number().min(0).max(45).optional(),
+    cropBottom: z.number().min(0).max(45).optional(),
+    cropLeft: z.number().min(0).max(45).optional(),
+    reset: z.boolean().optional().describe('If true, reset all transform & crop values to defaults'),
+  },
+  async (args) => {
+    try {
+      const result = await sendEditorCommand('transform_visual_clip', args);
+      return jsonText(result);
+    } catch (err) {
+      return errorText(err);
+    }
+  }
+);
+
+server.tool(
+  'adjust_visual_color',
+  'Adjust brightness and contrast on any GIF, image, or video clip.',
+  {
+    clipId: z.string(),
+    brightness: z.number().min(0.2).max(2).optional().describe('Brightness (0.2 to 2.0, 1 = normal)'),
+    contrast: z.number().min(0.2).max(2).optional().describe('Contrast (0.2 to 2.0, 1 = normal)'),
+  },
+  async (args) => {
+    try {
+      const result = await sendEditorCommand('adjust_visual_color', args);
+      return jsonText(result);
+    } catch (err) {
+      return errorText(err);
+    }
+  }
+);
+
+server.tool(
+  'set_video_speed_and_audio',
+  'Set playback speed (0.5x, 1x, 1.5x, 2x) and audio volume (0 to 2) on a video clip.',
+  {
+    clipId: z.string(),
+    speed: z.union([z.literal(0.5), z.literal(1), z.literal(1.5), z.literal(2)]).optional(),
+    volume: z.number().min(0).max(2).optional(),
+  },
+  async (args) => {
+    try {
+      const result = await sendEditorCommand('set_video_speed_and_audio', args);
+      return jsonText(result);
+    } catch (err) {
+      return errorText(err);
+    }
+  }
+);
+
+server.tool(
+  'add_overlay_media',
+  'Place a GIF, image, or video from project media (mediaId) or custom assets (fileName) onto a video overlay layer with position, scale, and duration.',
+  {
+    mediaId: z.string().optional().describe('Existing project mediaId'),
+    fileName: z.string().optional().describe('File name from custom assets/gifs or custom assets/media'),
+    startTime: z.number().min(0).optional().describe('Start time in seconds (defaults to playhead)'),
+    duration: z.number().min(0.2).optional().describe('Overlay duration in seconds'),
+    trackIndex: z.number().int().min(1).optional().describe('Overlay video layer index (default 1)'),
+    x: z.number().min(-100).max(100).optional(),
+    y: z.number().min(-100).max(100).optional(),
+    scale: z.number().min(0.1).max(3).optional().describe('Default 0.45 for overlays'),
+    rotate: z.number().min(-180).max(180).optional(),
+  },
+  async (args) => {
+    try {
+      const result = await sendEditorCommand('add_overlay_media', args, 60000);
+      return jsonText(result);
+    } catch (err) {
+      return errorText(err);
+    }
+  }
+);
+
 async function main() {
   const transport = new StdioServerTransport();
   await server.connect(transport);
-  console.error(`[CutLite MCP] Server running on stdio (bridge: ${BRIDGE_URL})`);
+  console.error(`[D-EDITS MCP] Server running on stdio (bridge: ${BRIDGE_URL})`);
 }
 
 main().catch((err) => {
-  console.error('[CutLite MCP] Fatal error:', err);
+  console.error('[D-EDITS MCP] Fatal error:', err);
   process.exit(1);
 });

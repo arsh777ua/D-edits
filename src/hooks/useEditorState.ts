@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { SetStateAction } from 'react';
 import type {
   AudioClip,
   CaptionTemplateId,
@@ -8,6 +9,7 @@ import type {
   PlaybackSpeed,
   TextClip,
   TimelineClip,
+  TimelineGap,
   TimelineTrack,
   TrackType,
   VideoClip,
@@ -17,6 +19,8 @@ import { createMediaAsset } from '../utils/media';
 import { saveMediaBlob } from '../utils/projectStorage';
 import { clamp, uid } from '../utils/time';
 import {
+  deleteGapsFromClips,
+  flattenCompoundClips,
   getProjectDuration,
   getTrackEndTime,
   rippleDeleteLeftAtTime,
@@ -87,7 +91,8 @@ export function useEditorState() {
     clipsRef.current = clips;
   }, [clips]);
 
-  const [selectedClipIds, setSelectedClipIds] = useState<string[]>([]);
+  const [selectedClipIds, setSelectedClipIdsState] = useState<string[]>([]);
+  const [selectedGaps, setSelectedGaps] = useState<TimelineGap[]>([]);
   const [clipboardClips, setClipboardClips] = useState<TimelineClip[]>([]);
   const [playhead, setPlayhead] = useState(0);
   const [isPlaying, setIsPlaying] = useState(false);
@@ -98,29 +103,63 @@ export function useEditorState() {
       ? selectedClipIds[selectedClipIds.length - 1]
       : null;
 
+  const setSelectedClipIds = useCallback(
+    (action: SetStateAction<string[]>) => {
+      setSelectedClipIdsState((prev) => {
+        const next = typeof action === 'function' ? action(prev) : action;
+        if (next.length > 0) {
+          setSelectedGaps([]);
+        }
+        return next;
+      });
+    },
+    []
+  );
+
   const setSelectedClipId = useCallback(
     (id: string | null, additive = false) => {
       if (!id) {
-        setSelectedClipIds([]);
+        setSelectedClipIdsState([]);
         return;
       }
+      setSelectedGaps([]);
       if (additive) {
-        setSelectedClipIds((prev) =>
+        setSelectedClipIdsState((prev) =>
           prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]
         );
       } else {
-        setSelectedClipIds([id]);
+        setSelectedClipIdsState([id]);
       }
     },
     []
   );
+
+  const selectGap = useCallback((gap: TimelineGap, additive = false) => {
+    setSelectedClipIdsState([]);
+    if (additive) {
+      setSelectedGaps((prev) =>
+        prev.some((g) => g.id === gap.id)
+          ? prev.filter((g) => g.id !== gap.id)
+          : [...prev, gap]
+      );
+    } else {
+      setSelectedGaps([gap]);
+    }
+  }, []);
+
+  const selectGaps = useCallback((gaps: TimelineGap[]) => {
+    if (gaps.length > 0) {
+      setSelectedClipIdsState([]);
+    }
+    setSelectedGaps(gaps);
+  }, []);
 
   const selectAllClips = useCallback(() => {
     const allIds = clipsRef.current.map((c) => c.id);
     if (allIds.length === 0) return false;
     setSelectedClipIds(allIds);
     return true;
-  }, []);
+  }, [setSelectedClipIds]);
 
   const projectDuration = useMemo(() => getProjectDuration(clips), [clips]);
 
@@ -142,6 +181,7 @@ export function useEditorState() {
       pushHistory(current);
       clipsRef.current = next;
       setClips(next);
+      setSelectedGaps([]);
     },
     [pushHistory]
   );
@@ -164,9 +204,10 @@ export function useEditorState() {
       setSelectedClipIds((sel) =>
         sel.filter((id) => previous.some((c) => c.id === id))
       );
+      setSelectedGaps([]);
       return prevPast.slice(0, -1);
     });
-  }, []);
+  }, [setSelectedClipIds]);
 
   const redo = useCallback(() => {
     setFuture((prevFuture) => {
@@ -178,9 +219,10 @@ export function useEditorState() {
       setSelectedClipIds((sel) =>
         sel.filter((id) => next.some((c) => c.id === id))
       );
+      setSelectedGaps([]);
       return prevFuture.slice(1);
     });
-  }, []);
+  }, [setSelectedClipIds]);
 
   const addMediaFiles = useCallback(async (files: FileList | File[]) => {
     const fileArray = Array.from(files);
@@ -209,11 +251,44 @@ export function useEditorState() {
       setTracks(buildTracksForClips(nextClips));
       setMediaAssets(nextAssets);
       setSelectedClipIds([]);
+      setSelectedGaps([]);
       setPlayhead(0);
       setIsPlaying(false);
     },
-    []
+    [setSelectedClipIds]
   );
+
+  const ensureTrack = useCallback((type: TrackType, index: number) => {
+    setTracks((prev) => {
+      if (prev.some((t) => t.type === type && t.index === index)) {
+        return prev;
+      }
+      const labelPrefix =
+        type === 'video'
+          ? 'Video'
+          : type === 'text'
+            ? 'Text'
+            : type === 'graphics'
+              ? 'Graphics'
+              : type === 'captions'
+                ? 'Captions'
+                : 'Audio';
+      const newTrack: TimelineTrack = {
+        id: `${type}-${index}`,
+        type,
+        index,
+        label: `${labelPrefix} ${index + 1}`,
+      };
+      if (type === 'audio') {
+        return [...prev, newTrack];
+      }
+      const firstOfType = prev.findIndex((t) => t.type === type);
+      if (firstOfType === -1) return [newTrack, ...prev];
+      const copy = [...prev];
+      copy.splice(firstOfType, 0, newTrack);
+      return copy;
+    });
+  }, []);
 
   const addTrack = useCallback((type: TrackType) => {
     setTracks((prev) => {
@@ -275,8 +350,22 @@ export function useEditorState() {
         );
       }
     },
-    [applyEdit]
+    [applyEdit, setSelectedClipIds]
   );
+
+  const removeEmptyTracks = useCallback(() => {
+    setTracks((prev) => {
+      const nonEmpty = prev.filter((t) =>
+        clipsRef.current.some(
+          (c) => c.trackType === t.type && (c.trackIndex ?? 0) === t.index
+        )
+      );
+      if (nonEmpty.length > 0) return nonEmpty;
+      const fallback =
+        prev.find((t) => t.type === 'video' && t.index === 0) ?? prev[0];
+      return fallback ? [fallback] : prev;
+    });
+  }, []);
 
   const removeMediaAsset = useCallback(
     (assetId: string) => {
@@ -348,10 +437,11 @@ export function useEditorState() {
         newClip = clip;
       }
 
+      ensureTrack(newClip.trackType, trackIndex);
       applyEdit((prev) => [...prev, newClip]);
       setSelectedClipId(newClip.id);
     },
-    [applyEdit, setSelectedClipId]
+    [applyEdit, ensureTrack, setSelectedClipId]
   );
 
   const addTextClip = useCallback(
@@ -383,10 +473,11 @@ export function useEditorState() {
         bgColor: preset?.bgColor,
         bgOpacity: preset?.bgOpacity,
       };
+      ensureTrack('text', trackIndex);
       applyEdit((prev) => [...prev, clip]);
       setSelectedClipId(clip.id);
     },
-    [applyEdit, playhead, setSelectedClipId]
+    [applyEdit, ensureTrack, playhead, setSelectedClipId]
   );
 
   const addGraphicClip = useCallback(
@@ -396,10 +487,11 @@ export function useEditorState() {
           ? Math.max(0, explicitStartTime)
           : Math.max(0, playhead);
       const clip = instantiateGraphicClip(preset, start, trackIndex);
+      ensureTrack('graphics', trackIndex);
       applyEdit((prev) => [...prev, clip]);
       setSelectedClipId(clip.id);
     },
-    [applyEdit, playhead, setSelectedClipId]
+    [applyEdit, ensureTrack, playhead, setSelectedClipId]
   );
 
   const addCaptionClips = useCallback(
@@ -421,13 +513,44 @@ export function useEditorState() {
         bgOpacity?: number;
         outlineWidth?: number;
       },
-      trackIndex = 0
+      trackIndex?: number
     ) => {
       if (segments.length === 0) return;
+      const existingCaptions = clipsRef.current.filter(
+        (c) => c.trackType === 'captions'
+      );
+      const targetTrackIndex =
+        trackIndex !== undefined
+          ? trackIndex
+          : existingCaptions.length === 0
+            ? 0
+            : Math.max(...existingCaptions.map((c) => c.trackIndex ?? 0)) + 1;
+
+      setTracks((prev) => {
+        if (
+          prev.some(
+            (t) => t.type === 'captions' && t.index === targetTrackIndex
+          )
+        ) {
+          return prev;
+        }
+        const newTrack: TimelineTrack = {
+          id: `captions-${targetTrackIndex}`,
+          type: 'captions',
+          index: targetTrackIndex,
+          label: `Captions ${targetTrackIndex + 1}`,
+        };
+        const firstCaptionIdx = prev.findIndex((t) => t.type === 'captions');
+        if (firstCaptionIdx === -1) return [newTrack, ...prev];
+        const copy = [...prev];
+        copy.splice(firstCaptionIdx, 0, newTrack);
+        return copy;
+      });
+
       const created: TextClip[] = segments.map((seg) => ({
         id: uid('clip'),
         trackType: 'captions',
-        trackIndex,
+        trackIndex: targetTrackIndex,
         name: seg.text,
         startTime: Math.max(0, seg.start),
         duration: Math.max(0.18, seg.end - seg.start),
@@ -591,13 +714,30 @@ export function useEditorState() {
     return true;
   }, [applyEdit, playhead, selectedClipIds]);
 
+  const deleteGaps = useCallback(
+    (gaps: TimelineGap[]) => {
+      if (gaps.length === 0) return false;
+      applyEdit((prev) => deleteGapsFromClips(prev, gaps));
+      setSelectedGaps([]);
+      return true;
+    },
+    [applyEdit]
+  );
+
   const deleteSelectedClip = useCallback(() => {
-    if (selectedClipIds.length === 0) return false;
-    const toRemove = new Set(selectedClipIds);
-    applyEdit((prev) => prev.filter((c) => !toRemove.has(c.id)));
-    setSelectedClipIds([]);
-    return true;
-  }, [applyEdit, selectedClipIds]);
+    if (selectedClipIds.length > 0) {
+      const toRemove = new Set(selectedClipIds);
+      applyEdit((prev) => prev.filter((c) => !toRemove.has(c.id)));
+      setSelectedClipIds([]);
+      return true;
+    }
+    if (selectedGaps.length > 0) {
+      applyEdit((prev) => deleteGapsFromClips(prev, selectedGaps));
+      setSelectedGaps([]);
+      return true;
+    }
+    return false;
+  }, [applyEdit, selectedClipIds, selectedGaps, setSelectedClipIds]);
 
   const copySelectedClips = useCallback(() => {
     if (selectedClipIds.length === 0) return false;
@@ -620,7 +760,7 @@ export function useEditorState() {
     applyEdit((prev) => [...prev, ...newClips]);
     setSelectedClipIds(newClips.map((c) => c.id));
     return true;
-  }, [applyEdit, clipboardClips, playhead]);
+  }, [applyEdit, clipboardClips, playhead, setSelectedClipIds]);
 
   const duplicateSelectedClips = useCallback(() => {
     if (selectedClipIds.length === 0) return false;
@@ -641,7 +781,126 @@ export function useEditorState() {
     applyEdit((prev) => [...prev, ...clones]);
     setSelectedClipIds(clones.map((c) => c.id));
     return true;
-  }, [applyEdit, selectedClipIds]);
+  }, [applyEdit, selectedClipIds, setSelectedClipIds]);
+
+  const createCompoundClip = useCallback(() => {
+    if (selectedClipIds.length === 0) return false;
+    const selectedSet = new Set(selectedClipIds);
+    const selected = clipsRef.current.filter((c) => selectedSet.has(c.id));
+    if (selected.length === 0) return false;
+    if (
+      selected.length === 1 &&
+      selected[0].trackType === 'video' &&
+      selected[0].isCompound
+    ) {
+      return false;
+    }
+
+    const minStart = Math.min(...selected.map((c) => c.startTime));
+    const maxEnd = Math.max(...selected.map((c) => c.startTime + c.duration));
+    const duration = Math.max(0.2, maxEnd - minStart);
+
+    const flattened = flattenCompoundClips(selected);
+    const normalizedSubClips = flattened.map((c) => ({
+      ...c,
+      startTime: Math.max(0, c.startTime - minStart),
+    }));
+
+    const videoSelection = selected.filter((c) => c.trackType === 'video');
+    const targetTrackIndex =
+      videoSelection.length > 0
+        ? Math.min(...videoSelection.map((c) => c.trackIndex ?? 0))
+        : 0;
+
+    ensureTrack('video', targetTrackIndex);
+    const existingCompoundCount = clipsRef.current.filter(
+      (c) => c.trackType === 'video' && c.isCompound
+    ).length;
+
+    const compoundClip: VideoClip = {
+      id: uid('clip'),
+      trackType: 'video',
+      trackIndex: targetTrackIndex,
+      mediaId: '',
+      mediaType: 'video',
+      name: `Compound Clip ${existingCompoundCount + 1}`,
+      startTime: minStart,
+      duration,
+      sourceStart: 0,
+      sourceDuration: duration,
+      scale: 1,
+      x: 0,
+      y: 0,
+      cropTop: 0,
+      cropRight: 0,
+      cropBottom: 0,
+      cropLeft: 0,
+      rotate: 0,
+      volume: 1,
+      speed: 1,
+      brightness: 1,
+      contrast: 1,
+      isCompound: true,
+      compoundClips: normalizedSubClips,
+    };
+
+    applyEdit((prev) => [
+      ...prev.filter((c) => !selectedSet.has(c.id)),
+      compoundClip,
+    ]);
+    setSelectedClipIds([compoundClip.id]);
+    return true;
+  }, [applyEdit, ensureTrack, selectedClipIds, setSelectedClipIds]);
+
+  const uncompoundClip = useCallback(
+    (clipId?: string) => {
+      const targetId = clipId ?? selectedClipId;
+      if (!targetId) return false;
+      const target = clipsRef.current.find((c) => c.id === targetId);
+      if (
+        !target ||
+        target.trackType !== 'video' ||
+        !target.isCompound ||
+        !target.compoundClips ||
+        target.compoundClips.length === 0
+      ) {
+        return false;
+      }
+
+      const offset = target.startTime - target.sourceStart;
+      const clipEnd = target.startTime + target.duration;
+      const restored: TimelineClip[] = [];
+
+      for (const sub of target.compoundClips) {
+        const subStart = sub.startTime + offset;
+        const subEnd = subStart + sub.duration;
+        const clampedStart = Math.max(target.startTime, subStart);
+        const clampedEnd = Math.min(clipEnd, subEnd);
+        if (clampedEnd > clampedStart + 0.01) {
+          const trimOffset = clampedStart - subStart;
+          const speed = sub.trackType === 'video' ? sub.speed : 1;
+          const tIdx = sub.trackIndex ?? 0;
+          ensureTrack(sub.trackType, tIdx);
+          restored.push({
+            ...sub,
+            id: uid('clip'),
+            startTime: clampedStart,
+            duration: clampedEnd - clampedStart,
+            sourceStart: sub.sourceStart + trimOffset * speed,
+          });
+        }
+      }
+
+      if (restored.length === 0) return false;
+      applyEdit((prev) => [
+        ...prev.filter((c) => c.id !== target.id),
+        ...restored,
+      ]);
+      setSelectedClipIds(restored.map((c) => c.id));
+      return true;
+    },
+    [applyEdit, ensureTrack, selectedClipId, setSelectedClipIds]
+  );
 
   const togglePlay = useCallback(() => {
     setIsPlaying((prev) => {
@@ -672,12 +931,17 @@ export function useEditorState() {
     tracks,
     addTrack,
     removeTrack,
+    removeEmptyTracks,
     projectDuration,
     selectedClipId,
     selectedClipIds,
     setSelectedClipId,
     setSelectedClipIds,
     selectAllClips,
+    selectedGaps,
+    selectGap,
+    selectGaps,
+    deleteGaps,
     selectedClip,
     hasClipboard: clipboardClips.length > 0,
     playhead,
@@ -708,5 +972,7 @@ export function useEditorState() {
     copySelectedClips,
     pasteClips,
     duplicateSelectedClips,
+    createCompoundClip,
+    uncompoundClip,
   };
 }

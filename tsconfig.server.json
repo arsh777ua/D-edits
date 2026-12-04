@@ -1,0 +1,17 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "CommonJS",
+    "outDir": "server/dist",
+    "rootDir": "src",
+    "strict": false,
+    "skipLibCheck": true,
+    "esModuleInterop": true
+  },
+  "include": [
+    "src/utils/graphicsRenderer.ts",
+    "src/utils/captions.ts",
+    "src/utils/time.ts",
+    "src/types/editor.ts"
+  ]
+}

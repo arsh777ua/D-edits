@@ -8,6 +8,7 @@ import {
   List,
   MoreVertical,
   Pencil,
+  Plug,
   Plus,
   Scissors,
   Search,
@@ -26,6 +27,8 @@ interface HomeScreenProps {
   onDuplicateProject: (id: string) => void;
   onDeleteProject: (id: string) => void;
   onOpenShortcuts: () => void;
+  mcpRunning: boolean;
+  onOpenMcp: () => void;
 }
 
 type HomeTab = 'home' | 'projects';
@@ -48,6 +51,8 @@ export function HomeScreen({
   onDuplicateProject,
   onDeleteProject,
   onOpenShortcuts,
+  mcpRunning,
+  onOpenMcp,
 }: HomeScreenProps) {
   const [tab, setTab] = useState<HomeTab>('home');
   const [search, setSearch] = useState('');
@@ -355,6 +360,20 @@ export function HomeScreen({
         </div>
 
         <div className="flex items-center gap-3">
+          <button
+            type="button"
+            onClick={onOpenMcp}
+            title={mcpRunning ? 'D-EDITS MCP Server (Running)' : 'D-EDITS MCP Server & CLI Setup'}
+            className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium text-[#b0b5c0] hover:text-white bg-[#1a1d24] hover:bg-[#1e2028] border border-[#2a2d36] transition-colors cursor-pointer"
+          >
+            <Plug className="w-3.5 h-3.5 text-[#00d4c6]" />
+            <span>MCP</span>
+            <span
+              className={`w-1.5 h-1.5 rounded-full ${
+                mcpRunning ? 'bg-emerald-400' : 'bg-[#5c6270]'
+              }`}
+            />
+          </button>
           <button
             type="button"
             onClick={onOpenShortcuts}

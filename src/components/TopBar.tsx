@@ -1,16 +1,24 @@
 import {
   Check,
   Download,
+  FileText,
   Globe,
   Home,
   Keyboard,
+  LayoutGrid,
+  Plug,
   Redo2,
+  RotateCcw,
   Save,
   Scissors,
   Settings,
+  Sparkles,
   Undo2,
 } from 'lucide-react';
 import { useState } from 'react';
+import { MasterPromptsModal } from './MasterPromptsModal';
+
+export type LayoutPreset = 'standard' | 'portrait' | 'timeline-focus' | 'split';
 
 interface TopBarProps {
   projectName: string;
@@ -27,6 +35,13 @@ interface TopBarProps {
   onOpenShortcuts: () => void;
   onOpenExport: () => void;
   hasClips: boolean;
+  aiChatOpen: boolean;
+  onToggleAiChat: () => void;
+  mcpRunning: boolean;
+  onOpenMcp: () => void;
+  layoutPreset: LayoutPreset;
+  onLayoutPresetChange: (preset: LayoutPreset) => void;
+  onResetLayout: () => void;
 }
 
 export function TopBar({
@@ -44,8 +59,16 @@ export function TopBar({
   onOpenShortcuts,
   onOpenExport,
   hasClips,
+  aiChatOpen,
+  onToggleAiChat,
+  mcpRunning,
+  onOpenMcp,
+  layoutPreset,
+  onLayoutPresetChange,
+  onResetLayout,
 }: TopBarProps) {
   const [isEditingName, setIsEditingName] = useState(false);
+  const [showMasterPrompts, setShowMasterPrompts] = useState(false);
 
   return (
     <header className="h-12 shrink-0 bg-[#14161b] border-b border-[#262932] px-3 flex items-center justify-between gap-4">
@@ -162,6 +185,16 @@ export function TopBar({
 
         <button
           type="button"
+          onClick={() => setShowMasterPrompts(true)}
+          title="Master Prompts"
+          aria-label="Master Prompts"
+          className="p-1.5 rounded-md text-[#b0b5c0] hover:text-white hover:bg-[#1e2028] transition-colors cursor-pointer"
+        >
+          <FileText className="w-4 h-4" />
+        </button>
+
+        <button
+          type="button"
           onClick={onOpenShortcuts}
           title="Keyboard Shortcuts"
           aria-label="Keyboard Shortcuts"
@@ -181,6 +214,72 @@ export function TopBar({
           <span className="hidden sm:inline">dblanks.site</span>
         </a>
 
+        <div className="flex items-center gap-1 bg-[#1b1e26] border border-[#262932] rounded-md px-1.5 py-0.5">
+          <LayoutGrid className="w-3.5 h-3.5 text-[#00d4c6] shrink-0" />
+          <select
+            value={layoutPreset}
+            onChange={(e) =>
+              onLayoutPresetChange(e.target.value as LayoutPreset)
+            }
+            aria-label="Workspace layout"
+            title="Switch workspace layout"
+            className="bg-transparent text-[11px] font-medium text-[#d0d4dc] outline-none cursor-pointer pr-1"
+          >
+            <option value="standard" className="bg-[#14161b]">
+              Standard
+            </option>
+            <option value="portrait" className="bg-[#14161b]">
+              Portrait 9:16
+            </option>
+            <option value="timeline-focus" className="bg-[#14161b]">
+              Timeline Focus
+            </option>
+            <option value="split" className="bg-[#14161b]">
+              Split 2-Col
+            </option>
+          </select>
+          <button
+            type="button"
+            onClick={onResetLayout}
+            title="Reset panel sizes"
+            aria-label="Reset Layout"
+            className="p-0.5 rounded text-[#8c92a0] hover:text-white transition-colors cursor-pointer"
+          >
+            <RotateCcw className="w-3 h-3" />
+          </button>
+        </div>
+
+        <button
+          type="button"
+          onClick={onOpenMcp}
+          title={mcpRunning ? 'D-EDITS MCP Server (Running)' : 'D-EDITS MCP Server & CLI Setup'}
+          aria-label="MCP Server"
+          className="flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[11px] font-medium text-[#b0b5c0] hover:text-white hover:bg-[#1e2028] border border-[#262932] transition-colors cursor-pointer"
+        >
+          <Plug className="w-3.5 h-3.5 text-[#00d4c6]" />
+          <span className="hidden sm:inline">MCP</span>
+          <span
+            className={`w-1.5 h-1.5 rounded-full ${
+              mcpRunning ? 'bg-emerald-400' : 'bg-[#5c6270]'
+            }`}
+          />
+        </button>
+
+        <button
+          type="button"
+          onClick={onToggleAiChat}
+          title="Toggle AI Video Assistant"
+          aria-label="AI Video Assistant"
+          className={`flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[11px] font-medium border transition-colors cursor-pointer ${
+            aiChatOpen
+              ? 'bg-[#00d4c6]/15 text-[#00d4c6] border-[#00d4c6]/40'
+              : 'text-[#b0b5c0] hover:text-[#00d4c6] hover:bg-[#1e2028] border-[#262932]'
+          }`}
+        >
+          <Sparkles className="w-3.5 h-3.5 text-[#00d4c6]" />
+          <span className="hidden sm:inline">AI Chat</span>
+        </button>
+
         <button
           type="button"
           onClick={onOpenExport}
@@ -192,6 +291,10 @@ export function TopBar({
           <span>Export</span>
         </button>
       </div>
+
+      {showMasterPrompts && (
+        <MasterPromptsModal onClose={() => setShowMasterPrompts(false)} />
+      )}
     </header>
   );
 }

@@ -1,12 +1,12 @@
 {
   "mcpServers": {
-    "cutlite": {
+    "d-edits": {
       "command": "node",
       "args": [
-        "./mcp/dist/server.js"
+        "C:/Users/arshg/OneDrive/Desktop/D_edits/D-edits - Copy/mcp/dist/server.js"
       ],
       "env": {
-        "CUTLITE_BRIDGE_URL": "http://127.0.0.1:8766"
+        "DEDITS_BRIDGE_URL": "http://127.0.0.1:8766"
       }
     }
   }

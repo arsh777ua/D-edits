@@ -5,7 +5,7 @@ import type {
   VideoClip,
 } from '../types/editor';
 import { decodeAssetAudioBuffer } from './silenceRemoval';
-import { getProjectDuration } from './timeline';
+import { flattenCompoundClips, getProjectDuration } from './timeline';
 
 function encodeAudioBufferToWavBlob(buffer: AudioBuffer): Blob {
   const numCh = buffer.numberOfChannels;
@@ -64,7 +64,8 @@ export async function renderTimelineAudioToWav(
   clips: TimelineClip[],
   mediaAssets: MediaAsset[]
 ): Promise<File | null> {
-  const audioSources = clips.filter(
+  const effectiveClips = flattenCompoundClips(clips);
+  const audioSources = effectiveClips.filter(
     (c): c is VideoClip | AudioClip =>
       c.trackType === 'audio' ||
       (c.trackType === 'video' && c.mediaType === 'video')

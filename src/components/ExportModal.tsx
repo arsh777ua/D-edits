@@ -17,6 +17,7 @@ interface ExportModalProps {
   projectName: string;
   projectSettings: ProjectSettings;
   clips: TimelineClip[];
+  selectedClip?: TimelineClip | null;
   mediaAssets: MediaAsset[];
 }
 
@@ -38,10 +39,14 @@ export function ExportModal({
   projectName,
   projectSettings,
   clips,
+  selectedClip,
   mediaAssets,
 }: ExportModalProps) {
   const dialogRef = useRef<HTMLDialogElement>(null);
   const abortRef = useRef<AbortController | null>(null);
+  const [exportScope, setExportScope] = useState<'timeline' | 'selected'>(
+    'timeline'
+  );
 
   const [settings, setSettings] = useState<ExportSettings>({
     resolution: 'project',
@@ -59,19 +64,32 @@ export function ExportModal({
   useEffect(() => {
     if (!open) return;
     let active = true;
-    fetch('/api/native-export/status')
-      .then((r) => (r.ok ? r.json() : null))
-      .then((data: { available?: boolean; encoder?: { label?: string } } | null) => {
+    const loadStatus = async (retries = 1): Promise<void> => {
+      try {
+        const r = await fetch('/api/native-export/status');
+        const data = r.ok
+          ? ((await r.json()) as {
+              available?: boolean;
+              encoder?: { label?: string };
+            })
+          : null;
         if (!active) return;
         if (data?.available && data.encoder?.label) {
           setNativeEncoderLabel(`Native FFmpeg (${data.encoder.label})`);
-        } else {
-          setNativeEncoderLabel('GPU WebCodecs Fallback');
+          return;
         }
-      })
-      .catch(() => {
-        if (active) setNativeEncoderLabel('GPU WebCodecs Fallback');
-      });
+      } catch {
+        // Retry once if server was warming up
+      }
+      if (retries > 0 && active) {
+        await new Promise((res) => setTimeout(res, 500));
+        return loadStatus(retries - 1);
+      }
+      if (active) {
+        setNativeEncoderLabel('Native FFmpeg (Restart dev server to connect)');
+      }
+    };
+    void loadStatus();
     return () => {
       active = false;
     };
@@ -108,9 +126,14 @@ export function ExportModal({
     const controller = new AbortController();
     abortRef.current = controller;
 
+    const targetClips =
+      exportScope === 'selected' && selectedClip
+        ? [{ ...selectedClip, startTime: 0 }]
+        : clips;
+
     try {
       await exportProjectToMp4(
-        clips,
+        targetClips,
         mediaAssets,
         settings,
         setProgress,
@@ -158,6 +181,40 @@ export function ExportModal({
       <div className="p-5 space-y-4">
         {progress.status === 'idle' && (
           <>
+            {/* Export Scope */}
+            <div className="space-y-1.5">
+              <span className="text-xs text-[#9aa0ad] block">Render Scope</span>
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => setExportScope('timeline')}
+                  className={`py-2 px-2 rounded-lg border text-xs font-medium transition-colors cursor-pointer ${
+                    exportScope === 'timeline'
+                      ? 'bg-[#00d4c6]/15 border-[#00d4c6] text-[#00d4c6]'
+                      : 'bg-[#1e2028] border-[#2a2d36] text-[#b0b5c0] hover:text-white'
+                  }`}
+                >
+                  Whole Timeline
+                </button>
+                <button
+                  type="button"
+                  disabled={!selectedClip}
+                  onClick={() => setExportScope('selected')}
+                  className={`py-2 px-2 rounded-lg border text-xs font-medium transition-colors cursor-pointer disabled:opacity-35 disabled:pointer-events-none truncate ${
+                    exportScope === 'selected' && selectedClip
+                      ? 'bg-[#00d4c6]/15 border-[#00d4c6] text-[#00d4c6]'
+                      : 'bg-[#1e2028] border-[#2a2d36] text-[#b0b5c0] hover:text-white'
+                  }`}
+                >
+                  {selectedClip?.trackType === 'video' && selectedClip.isCompound
+                    ? `Compound: ${selectedClip.name}`
+                    : selectedClip
+                      ? `Clip: ${selectedClip.name}`
+                      : 'Selected Clip (none)'}
+                </button>
+              </div>
+            </div>
+
             {/* Resolution */}
             <div className="space-y-1.5">
               <div className="flex items-center justify-between">

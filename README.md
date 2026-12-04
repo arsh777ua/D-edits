@@ -1,23 +1,35 @@
-# D-EDITS
+# React + TypeScript + Vite
 
-A web-based video editor built with React, TypeScript, Vite, Tailwind CSS, FFmpeg, and a built-in CutLite AI MCP server.
+This template provides a minimal setup to get React working in Vite with HMR and some Oxlint rules.
 
-## Getting Started
+Currently, two official plugins are available:
 
-```bash
-npm install
-npm run dev
+- [@vitejs/plugin-react](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react) uses [Oxc](https://oxc.rs)
+- [@vitejs/plugin-react-swc](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react-swc) uses [SWC](https://swc.rs/)
+
+## React Compiler
+
+The React Compiler is not enabled on this template because of its impact on dev & build performances. To add it, see [this documentation](https://react.dev/learn/react-compiler/installation).
+
+## Expanding the Oxlint configuration
+
+If you are developing a production application, we recommend enabling type-aware lint rules by installing `oxlint-tsgolint` and editing `.oxlintrc.json`:
+
+```json
+{
+  "$schema": "./node_modules/oxlint/configuration_schema.json",
+  "plugins": ["react", "typescript", "oxc"],
+  "options": {
+    "typeAware": true
+  },
+  "rules": {
+    "react/rules-of-hooks": "error",
+    "react/only-export-components": ["warn", { "allowConstantExport": true }]
+  }
+}
 ```
 
-Or on Windows, run `start.bat` to install dependencies (if needed), start the optional Python auto-caption server (`server/caption_server.py`), and launch the dev server.
-
-### Scripts
-
-- `npm run dev` — Start the Vite development server (and local MCP bridge on `http://127.0.0.1:8766`)
-- `npm run build` — Type-check, build the MCP server, and bundle the app into `dist/`
-- `npm run build:mcp` — Build only the MCP server (`mcp/dist/server.js`)
-- `npm run lint` — Run Oxlint
-- `npm run preview` — Preview the production build
+See the [Oxlint rules documentation](https://oxc.rs/docs/guide/usage/linter/rules) for the full list of rules and categories.
 
 
 ## CutLite AI MCP Server
@@ -39,7 +51,7 @@ npm run build:mcp
 
 - **Claude Code**:
   ```bash
-  claude mcp add cutlite -- node "./mcp/dist/server.js"
+  claude mcp add cutlite -- node "c:/Users/arshg/OneDrive/Desktop/D_edits/D-edits - Copy/mcp/dist/server.js"
   ```
 - **Gemini CLI / Codex / Cursor / Antigravity** (MCP JSON config):
   ```json
@@ -47,7 +59,7 @@ npm run build:mcp
     "mcpServers": {
       "cutlite": {
         "command": "node",
-        "args": ["./mcp/dist/server.js"]
+        "args": ["c:/Users/arshg/OneDrive/Desktop/D_edits/D-edits - Copy/mcp/dist/server.js"]
       }
     }
   }

@@ -23,6 +23,7 @@ import {
 import {
   computeAudioClipGain,
   findActiveClipsAtTime,
+  flattenCompoundClips,
   getProjectDuration,
 } from './timeline';
 
@@ -596,12 +597,13 @@ async function isAacAudioEncoderSupported(): Promise<boolean> {
 }
 
 export async function exportProjectToMp4(
-  clips: TimelineClip[],
+  rawClips: TimelineClip[],
   mediaAssets: MediaAsset[],
   settings: ExportSettings,
   onProgress: (p: ExportProgress) => void,
   abortSignal?: AbortSignal
 ): Promise<string> {
+  const clips = flattenCompoundClips(rawClips);
   const duration = getProjectDuration(clips);
   if (duration <= 0) {
     throw new Error('Timeline is empty.');
@@ -625,6 +627,7 @@ export async function exportProjectToMp4(
   });
 
   // 0. Try Native Out-of-Browser FFmpeg Backend (GPU NVENC / QSV / AMF / CPU x264)
+  let nativeAvailable = false;
   try {
     const statusRes = await fetch('/api/native-export/status');
     if (statusRes.ok) {
@@ -634,6 +637,7 @@ export async function exportProjectToMp4(
       };
       // Render ALL timelines (video, audio, captions, text, graphics) 100% outside the browser in Native FFmpeg!
       if (statusData.available) {
+        nativeAvailable = true;
         const encLabel = statusData.encoder?.label || 'Native FFmpeg';
         onProgress({
           status: 'preparing',
@@ -730,7 +734,16 @@ export async function exportProjectToMp4(
     }
   } catch (err) {
     if (abortSignal?.aborted) throw err;
-    // Fall back seamlessly to GPU WebCodecs + mp4-muxer if native backend unavailable
+    if (nativeAvailable) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (msg.includes('Failed to fetch')) {
+        throw new Error(
+          'Lost connection to the local D-EDITS export server. Make sure start.bat / npm run dev is running and refresh the page.'
+        );
+      }
+      throw err;
+    }
+    // Fall back to browser pipeline only when native backend is not running
   }
 
   const videoElements = new Map<string, HTMLVideoElement>();

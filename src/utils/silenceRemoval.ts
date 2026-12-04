@@ -187,3 +187,90 @@ export function buildClipsFromActiveSegments(
     };
   });
 }
+
+export async function autoRemoveSilenceFromTimeline(
+  clips: TimelineClip[],
+  mediaAssets: MediaAsset[],
+  options: SilenceRemovalOptions
+): Promise<{
+  clips: TimelineClip[];
+  clipsProcessed: number;
+  totalRemovedSeconds: number;
+}> {
+  const assetMap = new Map<string, MediaAsset>();
+  for (const a of mediaAssets) assetMap.set(a.id, a);
+
+  const audioBufferCache = new Map<string, AudioBuffer>();
+  let workingClips = [...clips];
+  let clipsProcessed = 0;
+  let totalRemovedSeconds = 0;
+
+  const targetIds = workingClips
+    .filter(
+      (c): c is VideoClip | AudioClip =>
+        c.trackType === 'audio' ||
+        (c.trackType === 'video' && c.mediaType === 'video')
+    )
+    .sort((a, b) => a.startTime - b.startTime)
+    .map((c) => c.id);
+
+  for (const clipId of targetIds) {
+    const clip = workingClips.find((c) => c.id === clipId) as
+      | VideoClip
+      | AudioClip
+      | undefined;
+    if (!clip) continue;
+
+    const asset = assetMap.get(clip.mediaId);
+    if (!asset) continue;
+
+    let buf = audioBufferCache.get(asset.id);
+    if (!buf) {
+      try {
+        buf = await decodeAssetAudioBuffer(asset);
+        audioBufferCache.set(asset.id, buf);
+      } catch {
+        continue;
+      }
+    }
+
+    const analysis = detectActiveSegments(buf, clip, options);
+    if (analysis.segments.length === 0 || analysis.removedSeconds < 0.15) {
+      continue;
+    }
+
+    const replacement = buildClipsFromActiveSegments(clip, analysis.segments, true);
+    if (replacement.length === 0) continue;
+
+    const newEnd = replacement.reduce(
+      (max, r) => Math.max(max, r.startTime + r.duration),
+      clip.startTime
+    );
+    const oldEnd = clip.startTime + clip.duration;
+    const shift = Math.max(0, oldEnd - newEnd);
+
+    workingClips = workingClips
+      .filter((c) => c.id !== clip.id)
+      .map((c) => {
+        if (
+          shift > 0.01 &&
+          c.trackType === clip.trackType &&
+          (c.trackIndex ?? 0) === (clip.trackIndex ?? 0) &&
+          c.startTime >= oldEnd - 0.001
+        ) {
+          return { ...c, startTime: Math.max(0, c.startTime - shift) };
+        }
+        return c;
+      })
+      .concat(replacement);
+
+    clipsProcessed += 1;
+    totalRemovedSeconds += analysis.removedSeconds;
+  }
+
+  return {
+    clips: workingClips,
+    clipsProcessed,
+    totalRemovedSeconds,
+  };
+}

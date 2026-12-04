@@ -4,7 +4,9 @@ import http from 'node:http';
 import path from 'node:path';
 import { URL } from 'node:url';
 
-export const DEFAULT_BRIDGE_PORT = Number(process.env.CUTLITE_BRIDGE_PORT || 8766);
+export const DEFAULT_BRIDGE_PORT = Number(
+  process.env.DEDITS_BRIDGE_PORT || process.env.CUTLITE_BRIDGE_PORT || 8766
+);
 
 const MIME_BY_EXT = {
   '.mp4': 'video/mp4',
@@ -166,7 +168,7 @@ export function startBridgeServer(port = DEFAULT_BRIDGE_PORT) {
           sendJson(res, 503, {
             ok: false,
             error:
-              'No CutLite browser tab is connected. Open CutLite in your browser (e.g. http://localhost:5173) and try again.',
+              'No D-EDITS browser tab is connected. Open D-EDITS in your browser (e.g. http://localhost:5173) and try again.',
           });
           return;
         }
@@ -179,7 +181,7 @@ export function startBridgeServer(port = DEFAULT_BRIDGE_PORT) {
         const resultPromise = new Promise((resolve, reject) => {
           const timer = setTimeout(() => {
             pendingCommands.delete(id);
-            reject(new Error(`Timed out waiting for CutLite browser to execute "${action}"`));
+            reject(new Error(`Timed out waiting for D-EDITS browser to execute "${action}"`));
           }, timeoutMs);
           pendingCommands.set(id, { resolve, reject, timer });
         });
@@ -270,13 +272,13 @@ export function startBridgeServer(port = DEFAULT_BRIDGE_PORT) {
         resolve(null);
         return;
       }
-      console.error('[CutLite Bridge] Server error:', err);
+      console.error('[D-EDITS Bridge] Server error:', err);
       resolve(null);
     });
 
     server.listen(port, '127.0.0.1', () => {
       activeServer = server;
-      console.log(`[CutLite Bridge] Listening on http://127.0.0.1:${port}`);
+      console.log(`[D-EDITS Bridge] Listening on http://127.0.0.1:${port}`);
       resolve(server);
     });
   });
